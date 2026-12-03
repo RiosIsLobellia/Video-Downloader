@@ -4,7 +4,9 @@ Downloader de vídeos com janela pequena e tema escuro. Baixa de YouTube, Instag
 
 ## Rodar
 
-Precisa de Python 3, do [ffmpeg](https://ffmpeg.org) no PATH e da fonte [Ghosthey](https://www.1001fonts.com/ghosthey-font.html) instalada (sem ela o título usa a fonte padrão).
+Precisa de Python 3 e do [ffmpeg](https://ffmpeg.org) no PATH.
+
+As imagens de `assets/` (título animado, brilhos, cruzes, ícone) já vêm prontas. Para gerá-las de novo depois de mudar a arte em `assets/src`, instale `pillow` e a fonte [Ghosthey](https://www.1001fonts.com/ghosthey-font.html) e rode `python tools/make_assets.py`.
 
 ```
 pip install -r requirements.txt

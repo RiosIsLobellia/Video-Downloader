@@ -1,5 +1,7 @@
 """Nocturne: downloader de vídeos (YouTube, Instagram, X e tudo que o yt-dlp suporta)."""
+import ctypes
 import os
+import random
 import threading
 import tkinter as tk
 
@@ -9,9 +11,10 @@ from yt_dlp.utils import download_range_func
 
 # monocromático gótico: preto puro, grafite, osso; azul frio e rosa-sangue só para sinais
 INK, CRYPT, ASH, SMOKE = "#000000", "#0d0d0f", "#1a1a1e", "#2c2c32"
-BONE, GREY, FROST, WARN = "#ece9e4", "#8b8893", "#8b9bcc", "#c9546b"
+BONE, GREY, FROST, WARN = "#ece9e4", "#aaa7b1", "#8fa6e8", "#e0657e"
 WHOLE, PART = "Vídeo inteiro", "Só um trecho"
 CROSSES = 12
+TITLE_FRAMES, SPARK_LEVELS = 60, 10  # quadros da onda do título e estágios de cada brilho (tools/make_assets.py)
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
@@ -70,27 +73,53 @@ def lit_count(frac):
     return max(0, min(CROSSES, int(frac * CROSSES + 1e-9)))
 
 
+def cut(sheet, x, y, w, h):
+    """Recorta um quadro de uma imagem com vários quadros (o tkinter não expõe isso direto)."""
+    img = tk.PhotoImage(width=w, height=h)
+    img.tk.call(img, "copy", sheet, "-from", x, y, x + w, y + h, "-to", 0, 0)
+    return img
+
+
+def spark_level(step):
+    """Estágio do brilho ao longo da vida: cresce até o máximo e some; None quando acabou."""
+    step = int(step)
+    level = step if step < SPARK_LEVELS else 2 * SPARK_LEVELS - 1 - step
+    return level if level >= 0 else None
+
+
 class App:
     def __init__(self, root):
-        self.root, self.info, self.sweep_job = root, None, None
+        self.root, self.info, self.sweep_job, self.sparks = root, None, None, []
         root.title("Nocturne")
         root.configure(fg_color=INK)
-        root.geometry("560x610")
+        root.geometry("560x630")
         root.resizable(False, False)
+        root.iconbitmap(os.path.join(ASSETS, "icon.ico"))
 
-        def serif(size, slant="roman", weight="normal"):
-            return ctk.CTkFont(family="Palatino Linotype", size=size, slant=slant, weight=weight)
+        def sans(size, weight="normal"):
+            return ctk.CTkFont(family="Segoe UI Variable Text", size=size, weight=weight)
 
-        text, small, italic = serif(14), serif(12), serif(13, "italic")
-        self.text_font = text
+        text, small, soft = sans(14), sans(12), sans(13)
 
         page = ctk.CTkFrame(root, fg_color="transparent")
-        page.pack(fill="both", expand=True, padx=26, pady=(14, 16))
+        page.pack(fill="both", expand=True, padx=26, pady=(6, 16))
 
-        ctk.CTkLabel(page, text="Nocturne", text_color=BONE, font=ctk.CTkFont(family="ghosthey", size=52)).pack()
-        ctk.CTkLabel(page, text="·   ─────────   ✶   ─────────   ·", text_color="#4a4850", font=small).pack()
-        ctk.CTkLabel(page, text="baixe vídeos inteiros, ou só o trecho que importa", text_color=GREY,
-                     font=italic).pack(pady=(2, 16))
+        # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
+        sheet = tk.PhotoImage(file=os.path.join(ASSETS, "title_frames.png"))
+        fw, fh = sheet.width(), sheet.height() // TITLE_FRAMES
+        self.title_frames = [cut(sheet, 0, i * fh, fw, fh) for i in range(TITLE_FRAMES)]
+        sp = tk.PhotoImage(file=os.path.join(ASSETS, "sparkle_frames.png"))
+        self.spark_frames = [cut(sp, i * sp.height(), 0, sp.height(), sp.height()) for i in range(SPARK_LEVELS)]
+        self.sky = tk.Canvas(page, bg=INK, highlightthickness=0, width=508, height=fh + 24)
+        self.sky.pack()
+        cx, cy = 254, (fh + 24) // 2
+        self.title_item = self.sky.create_image(cx, cy, image=self.title_frames[0])
+        m = 16  # margem em volta das letras dentro de cada quadro
+        self.text_box = (cx - fw / 2 + m, cy - fh / 2 + m, cx + fw / 2 - m, cy + fh / 2 - m)
+
+        ctk.CTkLabel(page, text="·   ─────────   ✶   ─────────   ·", text_color="#55535c", font=small).pack()
+        ctk.CTkLabel(page, text="Baixe vídeos inteiros, ou só o trecho que importa.", text_color=GREY,
+                     font=sans(16)).pack(pady=(2, 16))
 
         def card():
             c = ctk.CTkFrame(page, fg_color=CRYPT, corner_radius=12, border_width=1, border_color=SMOKE)
@@ -114,7 +143,7 @@ class App:
         meta.pack(fill="x", pady=(12, 0))
         self.dur_lbl = ctk.CTkLabel(meta, text="", text_color=FROST, font=text)
         self.dur_lbl.pack(side="right", anchor="n", padx=(12, 0))
-        self.title_lbl = ctk.CTkLabel(meta, text="Nenhum vídeo analisado ainda.", text_color=GREY, font=italic,
+        self.title_lbl = ctk.CTkLabel(meta, text="Nenhum vídeo analisado ainda.", text_color=GREY, font=soft,
                                       anchor="w", justify="left", wraplength=390)
         self.title_lbl.pack(side="left", fill="x", expand=True)
 
@@ -128,13 +157,13 @@ class App:
         self.mode.pack(fill="x")
         times = ctk.CTkFrame(trim, fg_color="transparent")
         times.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(times, text="de", text_color=GREY, font=italic).pack(side="left")
+        ctk.CTkLabel(times, text="de", text_color=GREY, font=soft).pack(side="left")
         self.start = self.entry(times, text, width=84, justify="center")
         self.start.pack(side="left", padx=(8, 14))
-        ctk.CTkLabel(times, text="até", text_color=GREY, font=italic).pack(side="left")
+        ctk.CTkLabel(times, text="até", text_color=GREY, font=soft).pack(side="left")
         self.end = self.entry(times, text, width=84, justify="center")
         self.end.pack(side="left", padx=8)
-        self.span_lbl = ctk.CTkLabel(times, text="", text_color=FROST, font=italic)
+        self.span_lbl = ctk.CTkLabel(times, text="", text_color=FROST, font=soft)
         self.span_lbl.pack(side="right")
         for field in (self.start, self.end):
             field.bind("<KeyRelease>", lambda e: self.update_span())
@@ -149,12 +178,13 @@ class App:
         self.crosses = [self.bar.create_image(i * (w + gap), 0, image=self.dim, anchor="nw") for i in range(CROSSES)]
 
         self.btn_dl = ctk.CTkButton(page, text="Baixar", command=self.download, height=46, corner_radius=8,
-                                    font=serif(17, weight="bold"), fg_color=BONE, hover_color="#c4c0c9",
+                                    font=sans(16, "bold"), fg_color=BONE, hover_color="#c4c0c9",
                                     text_color=INK, text_color_disabled=GREY)
         self.btn_dl.pack(fill="x")
-        self.status = ctk.CTkLabel(page, text="", text_color=GREY, font=italic, wraplength=500)
+        self.status = ctk.CTkLabel(page, text="", text_color=GREY, font=soft, wraplength=500)
         self.status.pack(pady=(10, 0))
         self.set_ready(False)
+        self.tick()
 
     def entry(self, parent, font, **kw):
         return ctk.CTkEntry(parent, height=38, corner_radius=6, font=font, fg_color=ASH, border_width=1,
@@ -165,6 +195,27 @@ class App:
 
     def say(self, text, color=GREY):
         self.status.configure(text=text, text_color=color)
+
+    # título vivo: avança a onda e a vida de cada brilho a cada 40 ms
+    def tick(self, frame=0):
+        self.sky.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
+        for spark in self.sparks[:]:
+            spark[1] += 0.5  # meio estágio por quadro: cada brilho vive ~1,6 s
+            level = spark_level(spark[1])
+            if level is None:
+                self.sky.delete(spark[0])
+                self.sparks.remove(spark)
+            else:
+                self.sky.itemconfigure(spark[0], image=self.spark_frames[level])
+        if len(self.sparks) < 4 and random.random() < 0.07:
+            self.sparks.append([self.sky.create_image(*self.spark_spot(), image=self.spark_frames[0]), 0])
+        self.root.after(40, self.tick, frame + 1)
+
+    def spark_spot(self):  # um ponto na borda das letras: em cima, embaixo ou nas pontas
+        left, top, right, bottom = self.text_box
+        if random.random() < 0.75:
+            return random.uniform(left, right), random.choice((top, bottom)) + random.uniform(-8, 8)
+        return random.choice((left, right)) + random.uniform(-6, 6), random.uniform(top, bottom)
 
     # cruzes
     def progress(self, frac):
@@ -234,7 +285,7 @@ class App:
     def analyzed(self, info):
         self.info = info
         dur = info.get("duration")
-        self.title_lbl.configure(text=info.get("title", "Sem título"), text_color=BONE, font=self.text_font)
+        self.title_lbl.configure(text=info.get("title", "Sem título"), text_color=BONE)
         self.dur_lbl.configure(text=fmt_time(dur) if dur else "ao vivo")
         for field, value in ((self.start, "0:00"), (self.end, fmt_time(dur) if dur else "")):
             field.configure(state="normal")
@@ -297,6 +348,8 @@ class App:
 
 
 if __name__ == "__main__":
+    # sem isso o Windows agrupa a janela com o python.exe e mostra o ícone do Python na barra de tarefas
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("nocturne.downloader")
     ctk.set_appearance_mode("dark")
     root = ctk.CTk()
     App(root)

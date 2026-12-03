@@ -1,0 +1,116 @@
+"""Gera as imagens de assets/ a partir de assets/src e da fonte Ghosthey.
+
+Só precisa rodar quando mudar a arte: pip install pillow; python tools/make_assets.py
+O app em si não usa Pillow, só lê os PNGs prontos.
+"""
+import math
+import os
+import sys
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
+from app import INK, SPARK_LEVELS, TITLE_FRAMES  # noqa: E402
+
+ASSETS = os.path.join(ROOT, "assets")
+SRC = os.path.join(ASSETS, "src")
+FONT = os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "Windows", "Fonts", "ghosthey.regular.ttf")
+
+
+def chrome_cross(height):
+    """Cruz com o relevo cromado realçado, recortada na altura pedida."""
+    im = Image.open(os.path.join(SRC, "cross.png")).convert("RGBA")
+    im = im.crop(im.getbbox())
+    im = im.resize((round(im.width * height / im.height), height), Image.LANCZOS)
+    # o relevo original é cinza 205-245 sobre branco; abrir esse intervalo deixa o contorno visível
+    lut = lambda v: max(60, min(255, round(60 + (v - 205) * 195 / 50)))  # noqa: E731
+    r, g, b, a = im.split()
+    return Image.merge("RGBA", (r.point(lut), g.point(lut), b.point(lut), a))
+
+
+def with_glow(im, pad, radius, color, strength):
+    canvas = Image.new("RGBA", (im.width + pad * 2, im.height + pad * 2))
+    canvas.paste(im, (pad, pad))
+    glow = Image.new("RGBA", canvas.size, color + (0,))
+    glow.putalpha(canvas.getchannel("A").filter(ImageFilter.GaussianBlur(radius)).point(lambda a: a * strength))
+    return Image.alpha_composite(glow, canvas)
+
+
+def crosses():
+    cross = chrome_cross(34)
+    lit = with_glow(cross, 4, 2.2, (170, 190, 235), 0.55)
+    dim = Image.new("RGBA", lit.size, (120, 120, 132, 0))
+    dim.paste(cross, (4, 4))
+    dim.putalpha(dim.getchannel("A").point(lambda a: a * 0.22))
+    lit.save(os.path.join(ASSETS, "cross_lit.png"))
+    dim.save(os.path.join(ASSETS, "cross_dim.png"))
+
+
+def icon():
+    size = 256
+    bg = Image.new("RGBA", (size, size))
+    ImageDraw.Draw(bg).rounded_rectangle((0, 0, size - 1, size - 1), radius=52, fill=INK)
+    cross = with_glow(chrome_cross(196), 14, 7, (150, 200, 255), 0.7)
+    bg.alpha_composite(cross, ((size - cross.width) // 2, (size - cross.height) // 2))
+    bg.save(os.path.join(ASSETS, "icon.ico"), sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
+
+
+def lerp(c1, c2, t):
+    return tuple(round(a + (b - a) * t) for a, b in zip(c1, c2))
+
+
+def title():
+    """Quadros empilhados na vertical: o texto com uma onda branco -> azul atravessando as letras."""
+    font = ImageFont.truetype(FONT, 76)
+    x0, y0, x1, y1 = font.getbbox("Nocturne")
+    margin = 16
+    w, h = x1 - x0 + margin * 2, y1 - y0 + margin * 2
+    mask = Image.new("L", (w, h))
+    ImageDraw.Draw(mask).text((margin - x0, margin - y0), "Nocturne", font=font, fill=255)
+    glow_mask = mask.filter(ImageFilter.GaussianBlur(9)).point(lambda a: min(255, a * 1.4))
+
+    white, ice, blue = (246, 248, 255), (160, 214, 255), (46, 128, 255)
+    wave = 170  # largura de uma onda, em pixels; a textura repete a cada `wave` para o loop não pular
+    tex = Image.new("RGB", (w + wave, h))
+    px = tex.load()
+    for y in range(h):
+        bend = 0.9 * math.sin(2 * math.pi * y / (h * 0.85))  # curva a frente da onda: ela ondula na vertical
+        for x in range(w + wave):
+            v = 0.5 + 0.5 * math.sin(2 * math.pi * x / wave + bend)
+            px[x, y] = lerp(white, ice, v / 0.5) if v < 0.5 else lerp(ice, blue, (v - 0.5) / 0.5)
+
+    sheet = Image.new("RGB", (w, h * TITLE_FRAMES), INK)
+    for f in range(TITLE_FRAMES):
+        off = round(wave * (1 - f / TITLE_FRAMES))
+        colors = tex.crop((off, 0, off + w, h))
+        frame = Image.new("RGB", (w, h), INK)
+        frame.paste(colors.point(lambda v: v * 0.55), (0, 0), glow_mask.point(lambda a: a * 0.6))
+        frame.paste(colors, (0, 0), mask)
+        sheet.paste(frame, (0, f * h))
+    sheet.save(os.path.join(ASSETS, "title_frames.png"), optimize=True)
+
+
+def sparkles():
+    """Estágios lado a lado: do brilho quase invisível e pequeno até o máximo."""
+    src = Image.open(os.path.join(SRC, "sparkle.png")).convert("RGBA")
+    src = src.crop(src.getbbox())
+    cell = 54
+    sheet = Image.new("RGBA", (cell * SPARK_LEVELS, cell))
+    for i in range(SPARK_LEVELS):
+        t = (i + 1) / SPARK_LEVELS
+        side = max(4, round(cell * (0.35 + 0.65 * t)))
+        s = src.resize((side, side), Image.LANCZOS)
+        r, g, b, a = s.split()
+        tint = Image.merge("RGBA", (r.point(lambda v: v * 0.9), g.point(lambda v: v * 0.95), b, a))
+        tint.putalpha(a.point(lambda v: min(255, v * 1.25 * t ** 1.3)))
+        sheet.alpha_composite(tint, (i * cell + (cell - side) // 2, (cell - side) // 2))
+    sheet.save(os.path.join(ASSETS, "sparkle_frames.png"))
+
+
+if __name__ == "__main__":
+    crosses()
+    icon()
+    title()
+    sparkles()
+    print("assets gerados")
