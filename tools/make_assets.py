@@ -37,14 +37,24 @@ def with_glow(im, pad, radius, color, strength):
     return Image.alpha_composite(glow, canvas)
 
 
+def flatten(im):
+    """Pré-mistura sobre o preto do fundo e deixa cada pixel 100% opaco ou 100% transparente.
+    O Tk desenha imagens assim por um caminho rápido; meia transparência é misturada por software a cada
+    redesenho, e era isso que gastava a CPU com as cruzes se mexendo."""
+    flat = Image.new("RGBA", im.size, INK)
+    flat.alpha_composite(im)
+    flat.putalpha(im.getchannel("A").point(lambda a: 255 if a > 6 else 0))
+    return flat
+
+
 def crosses():
     cross = chrome_cross(34)
     lit = with_glow(cross, 4, 2.2, (170, 190, 235), 0.55)
     dim = Image.new("RGBA", lit.size, (120, 120, 132, 0))
     dim.paste(cross, (4, 4))
     dim.putalpha(dim.getchannel("A").point(lambda a: a * 0.22))
-    lit.save(os.path.join(ASSETS, "cross_lit.png"))
-    dim.save(os.path.join(ASSETS, "cross_dim.png"))
+    flatten(lit).save(os.path.join(ASSETS, "cross_lit.png"))
+    flatten(dim).save(os.path.join(ASSETS, "cross_dim.png"))
 
 
 def icon():
@@ -130,7 +140,7 @@ def rain():
         canvas.paste(tinted, (pad, pad))
         canvas = canvas.filter(ImageFilter.GaussianBlur(blur))
         canvas.putalpha(canvas.getchannel("A").point(lambda v: v * alpha))
-        canvas.save(os.path.join(out, f"rain_{i:02}.png"))
+        flatten(canvas).save(os.path.join(out, f"rain_{i:02}.png"))
 
 
 if __name__ == "__main__":

@@ -82,9 +82,10 @@ def cut(sheet, x, y, w, h):
     return img
 
 
-def fall_speed(height):
-    """Pixels por quadro: cruzes maiores (mais perto) descem mais rápido, como em profundidade."""
-    return 0.2 + height / 150
+def fall_every(height):
+    """A cada quantos quadros a cruz desce 1 px: as maiores (mais perto) descem mais rápido.
+    Sempre 1 px inteiro num ritmo fixo: frações de pixel fazem a cruz andar e parar no arredondamento (tranco)."""
+    return 1 if height >= 100 else 2 if height >= 78 else 3
 
 
 def spark_level(step):
@@ -117,12 +118,17 @@ class App:
 
         # chuva de cruzes coloridas desfocadas, sempre descendo; criada primeiro para ficar no fundo
         rain_dir = os.path.join(ASSETS, "rain")
-        self.rain_imgs = [tk.PhotoImage(file=os.path.join(rain_dir, f)) for f in sorted(os.listdir(rain_dir))]
+        self.rain_imgs = {}  # altura (camada de profundidade) -> imagens dessa camada
+        for f in sorted(os.listdir(rain_dir)):
+            img = tk.PhotoImage(file=os.path.join(rain_dir, f))
+            self.rain_imgs.setdefault(img.height(), []).append(img)
         self.rain = []
-        for _ in range(RAIN_COUNT):
-            img = random.choice(self.rain_imgs)
-            item = bg.create_image(random.uniform(0, W), random.uniform(-80, H), image=img)
-            self.rain.append([item, fall_speed(img.height())])
+        # as menores (mais longe) são criadas primeiro: quando se cruzam, a mais perto fica na frente
+        for h in sorted(random.choice(list(self.rain_imgs)) for _ in range(RAIN_COUNT)):
+            item = bg.create_image(random.randrange(W), random.randrange(-80, H),
+                                   image=random.choice(self.rain_imgs[h]))
+            # [item, ritmo, fase, camada]: a fase desencontra os passos para as cruzes não andarem em bloco
+            self.rain.append([item, fall_every(h), random.randrange(3), h])
 
         # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
         sheet = tk.PhotoImage(file=os.path.join(ASSETS, "title_frames.png"))
@@ -235,12 +241,12 @@ class App:
             else:
                 self.bg.itemconfigure(spark[0], image=self.spark_frames[level])
         for drop in self.rain:
-            self.bg.move(drop[0], 0, drop[1])
+            if (frame + drop[2]) % drop[1]:
+                continue  # não é a vez desta cruz: nada muda, nada é redesenhado
+            self.bg.move(drop[0], 0, 1)
             if self.bg.coords(drop[0])[1] > H + 60:  # saiu por baixo: volta por cima, com outra cor e coluna
-                img = random.choice(self.rain_imgs)
-                self.bg.itemconfigure(drop[0], image=img)
-                self.bg.coords(drop[0], random.uniform(0, W), -60)
-                drop[1] = fall_speed(img.height())
+                self.bg.itemconfigure(drop[0], image=random.choice(self.rain_imgs[drop[3]]))
+                self.bg.coords(drop[0], random.randrange(W), -60)
         if len(self.sparks) < 2 and random.random() < 0.025:
             self.sparks.append([self.bg.create_image(*self.spark_spot(), image=self.spark_frames[0]), 0])
         self.root.after(40, self.tick, frame + 1)
