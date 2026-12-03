@@ -14,6 +14,8 @@ INK, CRYPT, ASH, SMOKE = "#000000", "#0d0d0f", "#1a1a1e", "#2c2c32"
 BONE, GREY, FROST, WARN = "#ece9e4", "#aaa7b1", "#8fa6e8", "#e0657e"
 WHOLE, PART = "Vídeo inteiro", "Só um trecho"
 CROSSES = 12
+W, H = 560, 640  # tamanho fixo da janela
+RAIN_COUNT = 14  # cruzes coloridas caindo no fundo ao mesmo tempo
 TITLE_FRAMES, SPARK_LEVELS = 60, 10  # quadros da onda do título e estágios de cada brilho (tools/make_assets.py)
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -80,6 +82,11 @@ def cut(sheet, x, y, w, h):
     return img
 
 
+def fall_speed(height):
+    """Pixels por quadro: cruzes maiores (mais perto) descem mais rápido, como em profundidade."""
+    return 0.2 + height / 150
+
+
 def spark_level(step):
     """Estágio do brilho ao longo da vida: cresce até o máximo e some; None quando acabou."""
     step = int(step)
@@ -92,7 +99,7 @@ class App:
         self.root, self.info, self.sweep_job, self.sparks = root, None, None, []
         root.title("Nocturne")
         root.configure(fg_color=INK)
-        root.geometry("560x630")
+        root.geometry(f"{W}x{H}")
         root.resizable(False, False)
         root.iconbitmap(os.path.join(ASSETS, "icon.ico"))
 
@@ -101,8 +108,21 @@ class App:
 
         text, small, soft = sans(14), sans(12), sans(13)
 
-        page = ctk.CTkFrame(root, fg_color="transparent")
-        page.pack(fill="both", expand=True, padx=26, pady=(6, 16))
+        # a janela inteira é um canvas: só assim as cruzes do fundo passam por trás de tudo
+        # (no Tk, cada label/frame cobriria o fundo com um retângulo opaco)
+        # shortcut: posições em pixels assumem a escala de tela 100%; com 125%+ usar ScalingTracker do ctk
+        self.bg = bg = tk.Canvas(root, bg=INK, highlightthickness=0)
+        bg.pack(fill="both", expand=True)
+        cx = W // 2
+
+        # chuva de cruzes coloridas desfocadas, sempre descendo; criada primeiro para ficar no fundo
+        rain_dir = os.path.join(ASSETS, "rain")
+        self.rain_imgs = [tk.PhotoImage(file=os.path.join(rain_dir, f)) for f in sorted(os.listdir(rain_dir))]
+        self.rain = []
+        for _ in range(RAIN_COUNT):
+            img = random.choice(self.rain_imgs)
+            item = bg.create_image(random.uniform(0, W), random.uniform(-80, H), image=img)
+            self.rain.append([item, fall_speed(img.height())])
 
         # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
         sheet = tk.PhotoImage(file=os.path.join(ASSETS, "title_frames.png"))
@@ -110,25 +130,30 @@ class App:
         self.title_frames = [cut(sheet, 0, i * fh, fw, fh) for i in range(TITLE_FRAMES)]
         sp = tk.PhotoImage(file=os.path.join(ASSETS, "sparkle_frames.png"))
         self.spark_frames = [cut(sp, i * sp.height(), 0, sp.height(), sp.height()) for i in range(SPARK_LEVELS)]
-        self.sky = tk.Canvas(page, bg=INK, highlightthickness=0, width=508, height=fh + 24)
-        self.sky.pack()
-        cx, cy = 254, (fh + 24) // 2
-        self.title_item = self.sky.create_image(cx, cy, image=self.title_frames[0])
+        cy = 18 + fh // 2
+        self.title_item = bg.create_image(cx, cy, image=self.title_frames[0])
         m = 16  # margem em volta das letras dentro de cada quadro
         self.text_box = (cx - fw / 2 + m, cy - fh / 2 + m, cx + fw / 2 - m, cy + fh / 2 - m)
 
-        ctk.CTkLabel(page, text="·   ─────────   ✶   ─────────   ·", text_color="#55535c", font=small).pack()
-        ctk.CTkLabel(page, text="Baixe vídeos inteiros, ou só o trecho que importa.", text_color=GREY,
-                     font=sans(16)).pack(pady=(2, 16))
+        y = 18 + fh + 4
+        bg.create_text(cx, y, text="·   ─────────   ✶   ─────────   ·", fill="#55535c", font=small, anchor="n")
+        bg.create_text(cx, y + 24, text="Baixe vídeos inteiros, ou só o trecho que importa.", fill=GREY,
+                       font=sans(16), anchor="n")
+        self.y = y + 70
+
+        def place(widget, gap):  # empilha um componente no canvas e desce o cursor
+            bg.create_window(cx, self.y, window=widget, anchor="n", width=W - 52)
+            widget.update_idletasks()
+            self.y += widget.winfo_reqheight() + gap
 
         def card():
-            c = ctk.CTkFrame(page, fg_color=CRYPT, corner_radius=12, border_width=1, border_color=SMOKE)
-            c.pack(fill="x", pady=(0, 10))
+            c = ctk.CTkFrame(bg, fg_color=CRYPT, bg_color=INK, corner_radius=12, border_width=1,
+                             border_color=SMOKE)
             inner = ctk.CTkFrame(c, fg_color="transparent")
             inner.pack(fill="x", padx=16, pady=14)
-            return inner
+            return c, inner
 
-        link = card()
+        link_card, link = card()
         row = ctk.CTkFrame(link, fg_color="transparent")
         row.pack(fill="x")
         self.url = self.entry(row, text, placeholder_text="Cole o link do vídeo")
@@ -146,8 +171,9 @@ class App:
         self.title_lbl = ctk.CTkLabel(meta, text="Nenhum vídeo analisado ainda.", text_color=GREY, font=soft,
                                       anchor="w", justify="left", wraplength=390)
         self.title_lbl.pack(side="left", fill="x", expand=True)
+        place(link_card, 10)
 
-        trim = card()
+        trim_card, trim = card()
         self.mode = ctk.CTkSegmentedButton(trim, values=[WHOLE, PART], command=lambda v: self.toggle_trim(),
                                            height=34, corner_radius=6, font=text, fg_color=ASH,
                                            selected_color="#3a3a42", selected_hover_color="#46464f",
@@ -167,22 +193,23 @@ class App:
         self.span_lbl.pack(side="right")
         for field in (self.start, self.end):
             field.bind("<KeyRelease>", lambda e: self.update_span())
+        place(trim_card, 18)
 
         # barra de progresso: uma fileira de cruzes que acendem
         self.lit = tk.PhotoImage(file=os.path.join(ASSETS, "cross_lit.png"))
         self.dim = tk.PhotoImage(file=os.path.join(ASSETS, "cross_dim.png"))
         w, gap = self.lit.width(), 7
-        self.bar = tk.Canvas(page, bg=INK, highlightthickness=0, height=self.lit.height(),
-                             width=CROSSES * w + (CROSSES - 1) * gap)
-        self.bar.pack(pady=(8, 12))
-        self.crosses = [self.bar.create_image(i * (w + gap), 0, image=self.dim, anchor="nw") for i in range(CROSSES)]
+        x0 = cx - (CROSSES * w + (CROSSES - 1) * gap) / 2
+        self.crosses = [bg.create_image(x0 + i * (w + gap), self.y, image=self.dim, anchor="nw")
+                        for i in range(CROSSES)]
+        self.y += self.lit.height() + 12
 
-        self.btn_dl = ctk.CTkButton(page, text="Baixar", command=self.download, height=46, corner_radius=8,
-                                    font=sans(16, "bold"), fg_color=BONE, hover_color="#c4c0c9",
+        self.btn_dl = ctk.CTkButton(bg, text="Baixar", command=self.download, height=46, corner_radius=8,
+                                    font=sans(16, "bold"), fg_color=BONE, bg_color=INK, hover_color="#c4c0c9",
                                     text_color=INK, text_color_disabled=GREY)
-        self.btn_dl.pack(fill="x")
-        self.status = ctk.CTkLabel(page, text="", text_color=GREY, font=soft, wraplength=500)
-        self.status.pack(pady=(10, 0))
+        place(self.btn_dl, 12)
+        self.status = bg.create_text(cx, self.y, text="", fill=GREY, font=soft, width=W - 60, anchor="n",
+                                     justify="center")
         self.set_ready(False)
         self.tick()
 
@@ -194,21 +221,28 @@ class App:
         self.root.after(0, lambda: fn(*a, **k))
 
     def say(self, text, color=GREY):
-        self.status.configure(text=text, text_color=color)
+        self.bg.itemconfigure(self.status, text=text, fill=color)
 
     # título vivo: avança a onda e a vida de cada brilho a cada 40 ms
     def tick(self, frame=0):
-        self.sky.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
+        self.bg.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
         for spark in self.sparks[:]:
             spark[1] += 0.5  # meio estágio por quadro: cada brilho vive ~1,6 s
             level = spark_level(spark[1])
             if level is None:
-                self.sky.delete(spark[0])
+                self.bg.delete(spark[0])
                 self.sparks.remove(spark)
             else:
-                self.sky.itemconfigure(spark[0], image=self.spark_frames[level])
-        if len(self.sparks) < 4 and random.random() < 0.07:
-            self.sparks.append([self.sky.create_image(*self.spark_spot(), image=self.spark_frames[0]), 0])
+                self.bg.itemconfigure(spark[0], image=self.spark_frames[level])
+        for drop in self.rain:
+            self.bg.move(drop[0], 0, drop[1])
+            if self.bg.coords(drop[0])[1] > H + 60:  # saiu por baixo: volta por cima, com outra cor e coluna
+                img = random.choice(self.rain_imgs)
+                self.bg.itemconfigure(drop[0], image=img)
+                self.bg.coords(drop[0], random.uniform(0, W), -60)
+                drop[1] = fall_speed(img.height())
+        if len(self.sparks) < 2 and random.random() < 0.025:
+            self.sparks.append([self.bg.create_image(*self.spark_spot(), image=self.spark_frames[0]), 0])
         self.root.after(40, self.tick, frame + 1)
 
     def spark_spot(self):  # um ponto na borda das letras: em cima, embaixo ou nas pontas
@@ -221,13 +255,13 @@ class App:
     def progress(self, frac):
         n = lit_count(frac)
         for i, c in enumerate(self.crosses):
-            self.bar.itemconfigure(c, image=self.lit if i < n else self.dim)
+            self.bg.itemconfigure(c, image=self.lit if i < n else self.dim)
 
     def sweep(self, step=0):  # corte sem progresso conhecido: uma cruz acesa vai e volta
         pos = step % (2 * CROSSES - 2)
         pos = pos if pos < CROSSES else 2 * CROSSES - 2 - pos
         for i, c in enumerate(self.crosses):
-            self.bar.itemconfigure(c, image=self.lit if i == pos else self.dim)
+            self.bg.itemconfigure(c, image=self.lit if i == pos else self.dim)
         self.sweep_job = self.root.after(120, self.sweep, step + 1)
 
     def stop_sweep(self):

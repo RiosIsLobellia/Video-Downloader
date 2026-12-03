@@ -108,7 +108,33 @@ def sparkles():
     sheet.save(os.path.join(ASSETS, "sparkle_frames.png"))
 
 
+RAIN_COLORS = [(214, 42, 42), (236, 79, 166), (24, 70, 200), (63, 169, 230), (240, 122, 26), (183, 155, 230),
+               (245, 216, 28), (201, 201, 201), (142, 20, 48), (107, 212, 58), (192, 40, 138), (242, 179, 204)]
+
+
+def rain():
+    """Cruzes coloridas desfocadas para o fundo; as menores ficam mais borradas e apagadas (parecem mais longe)."""
+    out = os.path.join(ASSETS, "rain")
+    os.makedirs(out, exist_ok=True)
+    depth = {92: (2.0, 0.42), 64: (3.0, 0.4), 44: (4.2, 0.36)}  # altura: (desfoque, opacidade)
+    for i, color in enumerate(RAIN_COLORS):
+        h = list(depth)[i % 3]
+        blur, alpha = depth[h]
+        cross = chrome_cross(h)
+        r, _, _, a = cross.split()
+        # o relevo cromado vira o "bordado" do patch: contorno mais escuro que o miolo
+        tinted = Image.merge("RGB", [r.point(lambda v, c=c: round(c * (0.5 + 0.5 * v / 255))) for c in color])
+        tinted.putalpha(a)
+        pad = round(blur * 3)
+        canvas = Image.new("RGBA", (tinted.width + pad * 2, tinted.height + pad * 2))
+        canvas.paste(tinted, (pad, pad))
+        canvas = canvas.filter(ImageFilter.GaussianBlur(blur))
+        canvas.putalpha(canvas.getchannel("A").point(lambda v: v * alpha))
+        canvas.save(os.path.join(out, f"rain_{i:02}.png"))
+
+
 if __name__ == "__main__":
+    rain()
     crosses()
     icon()
     title()
