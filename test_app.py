@@ -1,4 +1,15 @@
-from app import fmt_time, parse_time
+import os
+import tempfile
+
+from app import fmt_time, parse_time, unique_path
+
+with tempfile.TemporaryDirectory() as d:
+    p = os.path.join(d, "clipe [5s-10s].mp4")
+    assert unique_path(p) == p
+    open(p, "w").close()
+    assert unique_path(p) == os.path.join(d, "clipe [5s-10s] (1).mp4")
+    open(os.path.join(d, "clipe [5s-10s] (1).mp4"), "w").close()
+    assert unique_path(p) == os.path.join(d, "clipe [5s-10s] (2).mp4")
 
 assert parse_time("30") == 30
 assert parse_time("1:30") == 90

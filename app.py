@@ -51,6 +51,16 @@ def ydl_opts(section=None, hook=None):
     return opts
 
 
+def unique_path(path):
+    """'video.mp4' -> 'video (1).mp4', 'video (2).mp4'... se já existir."""
+    base, ext = os.path.splitext(path)
+    n = 0
+    while os.path.exists(path):
+        n += 1
+        path = f"{base} ({n}){ext}"
+    return path
+
+
 def dark_titlebar(root):
     try:
         import ctypes
@@ -207,8 +217,13 @@ class App:
 
     def _download(self, url, section):
         try:
-            with yt_dlp.YoutubeDL(ydl_opts(section, self.on_progress)) as ydl:
-                info = ydl.extract_info(url)
+            opts = ydl_opts(section, self.on_progress)
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                # o yt-dlp pula arquivos que já existem; escolhemos um nome livre antes
+                opts["outtmpl"] = unique_path(ydl.prepare_filename(info)).replace("%", "%%")
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.process_ie_result(info, download=True)
             path = info["requested_downloads"][0]["filepath"]
             self.ui(self.done, path)
         except Exception as e:
