@@ -41,6 +41,11 @@ def ydl_opts(section=None, hook=None):
         a, b = section
         opts["download_ranges"] = download_range_func(None, [(a, b)])
         opts["force_keyframes_at_cuts"] = True  # corte exato no segundo, ao custo de re-encodar as bordas
+        # o ffmpeg lê direto da rede enquanto re-encoda; se o servidor derrubar a conexão (comum no áudio),
+        # sem isso ele trata a queda como fim do arquivo e o resto do trecho sai mudo
+        opts["external_downloader_args"] = {"ffmpeg_i": [
+            "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1",
+            "-reconnect_delay_max", "10"]}
         name += f" [{a}s-{b}s]"
     opts["outtmpl"] = os.path.join(OUT_DIR, name + ".%(ext)s")
     return opts
