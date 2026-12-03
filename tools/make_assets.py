@@ -7,7 +7,7 @@ import math
 import os
 import sys
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
@@ -37,13 +37,17 @@ def with_glow(im, pad, radius, color, strength):
     return Image.alpha_composite(glow, canvas)
 
 
-def flatten(im):
+def flatten(im, min_light=14):
     """Pré-mistura sobre o preto do fundo e deixa cada pixel 100% opaco ou 100% transparente.
     O Tk desenha imagens assim por um caminho rápido; meia transparência é misturada por software a cada
-    redesenho, e era isso que gastava a CPU com as cruzes se mexendo."""
+    redesenho, e era isso que gastava a CPU com as cruzes se mexendo.
+    Só fica opaco o pixel visivelmente mais claro que o preto: a franja quase preta do desfoque vira
+    transparente, senão ela tapa o que passa atrás e aparece como borda preta."""
     flat = Image.new("RGBA", im.size, INK)
     flat.alpha_composite(im)
-    flat.putalpha(im.getchannel("A").point(lambda a: 255 if a > 6 else 0))
+    light = flat.convert("RGB").split()
+    brightest = ImageChops.lighter(ImageChops.lighter(light[0], light[1]), light[2])
+    flat.putalpha(brightest.point(lambda v: 255 if v >= min_light else 0))
     return flat
 
 
@@ -90,14 +94,17 @@ def title():
             v = 0.5 + 0.5 * math.sin(2 * math.pi * x / wave + bend)
             px[x, y] = lerp(white, ice, v / 0.5) if v < 0.5 else lerp(ice, blue, (v - 0.5) / 0.5)
 
-    sheet = Image.new("RGB", (w, h * TITLE_FRAMES), INK)
+    # transparente fora das letras e do halo: as cruzes do fundo passam por trás e aparecem entre as letras
+    sheet = Image.new("RGBA", (w, h * TITLE_FRAMES))
+    glow_alpha = glow_mask.point(lambda a: a * 0.6)
     for f in range(TITLE_FRAMES):
         off = round(wave * (1 - f / TITLE_FRAMES))
         colors = tex.crop((off, 0, off + w, h))
-        frame = Image.new("RGB", (w, h), INK)
-        frame.paste(colors.point(lambda v: v * 0.55), (0, 0), glow_mask.point(lambda a: a * 0.6))
-        frame.paste(colors, (0, 0), mask)
-        sheet.paste(frame, (0, f * h))
+        glow = colors.point(lambda v: v * 0.55).convert("RGBA")
+        glow.putalpha(glow_alpha)
+        text = colors.convert("RGBA")
+        text.putalpha(mask)
+        sheet.paste(Image.alpha_composite(glow, text), (0, f * h))
     sheet.save(os.path.join(ASSETS, "title_frames.png"), optimize=True)
 
 
