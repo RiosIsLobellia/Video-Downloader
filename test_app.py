@@ -1,7 +1,10 @@
 import os
 import tempfile
 
-from app import fmt_time, parse_time, unique_path
+from app import CROSSES, fmt_time, lit_count, parse_time, unique_path
+
+assert lit_count(0) == 0 and lit_count(1) == CROSSES and lit_count(1.5) == CROSSES
+assert lit_count(0.5) == CROSSES // 2 and lit_count(-0.1) == 0
 
 with tempfile.TemporaryDirectory() as d:
     p = os.path.join(d, "clipe [5s-10s].mp4")

@@ -1,16 +1,18 @@
 """Nocturne: downloader de vídeos (YouTube, Instagram, X e tudo que o yt-dlp suporta)."""
 import os
 import threading
+import tkinter as tk
 
 import customtkinter as ctk
 import yt_dlp
 from yt_dlp.utils import download_range_func
 
-# paleta tirada da noite azul-violeta: fundo quase preto puxado pro azul, brilho espectral dos olhos
-VOID, DUSK, SHADE, EDGE = "#04050b", "#0b0e1c", "#141933", "#222a52"
-BONE, MUTED, SPECTRAL, WARN = "#dde3f7", "#6c7398", "#5aa9ff", "#f2789a"
-UMBRA, UMBRA_HI = "#4a2fa3", "#6343d1"
+# monocromático gótico: preto puro, grafite, osso; azul frio e rosa-sangue só para sinais
+INK, CRYPT, ASH, SMOKE = "#000000", "#0d0d0f", "#1a1a1e", "#2c2c32"
+BONE, GREY, FROST, WARN = "#ece9e4", "#8b8893", "#8b9bcc", "#c9546b"
 WHOLE, PART = "Vídeo inteiro", "Só um trecho"
+CROSSES = 12
+ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
 
@@ -63,32 +65,36 @@ def unique_path(path):
     return path
 
 
+def lit_count(frac):
+    """Quantas cruzes acender para uma fração de 0 a 1."""
+    return max(0, min(CROSSES, int(frac * CROSSES + 1e-9)))
+
+
 class App:
     def __init__(self, root):
-        self.root, self.info = root, None
+        self.root, self.info, self.sweep_job = root, None, None
         root.title("Nocturne")
-        root.configure(fg_color=VOID)
-        root.geometry("560x480")
+        root.configure(fg_color=INK)
+        root.geometry("560x610")
         root.resizable(False, False)
 
-        def font(family, size):
-            return ctk.CTkFont(family=family, size=size)
+        def serif(size, slant="roman", weight="normal"):
+            return ctk.CTkFont(family="Palatino Linotype", size=size, slant=slant, weight=weight)
 
-        text, small = font("Segoe UI Variable Text", 13), font("Segoe UI Variable Text", 12)
-        head = font("Bahnschrift SemiBold SemiConden", 14)
+        text, small, italic = serif(14), serif(12), serif(13, "italic")
+        self.text_font = text
 
         page = ctk.CTkFrame(root, fg_color="transparent")
-        page.pack(fill="both", expand=True, padx=26, pady=(20, 18))
+        page.pack(fill="both", expand=True, padx=26, pady=(14, 16))
 
-        # o nome é a única peça ousada da tela; o resto fica quieto
-        ctk.CTkLabel(page, text="N O C T U R N E", text_color=SPECTRAL,
-                     font=font("Bahnschrift Light Condensed", 34)).pack(anchor="w")
-        ctk.CTkLabel(page, text="Baixe vídeos do YouTube, Instagram, X e outros sites, inteiros ou só um trecho.",
-                     text_color=MUTED, font=small).pack(anchor="w", pady=(0, 16))
+        ctk.CTkLabel(page, text="Nocturne", text_color=BONE, font=ctk.CTkFont(family="ghosthey", size=52)).pack()
+        ctk.CTkLabel(page, text="·   ─────────   ✶   ─────────   ·", text_color="#4a4850", font=small).pack()
+        ctk.CTkLabel(page, text="baixe vídeos inteiros, ou só o trecho que importa", text_color=GREY,
+                     font=italic).pack(pady=(2, 16))
 
         def card():
-            c = ctk.CTkFrame(page, fg_color=DUSK, corner_radius=14, border_width=1, border_color=EDGE)
-            c.pack(fill="x", pady=(0, 12))
+            c = ctk.CTkFrame(page, fg_color=CRYPT, corner_radius=12, border_width=1, border_color=SMOKE)
+            c.pack(fill="x", pady=(0, 10))
             inner = ctk.CTkFrame(c, fg_color="transparent")
             inner.pack(fill="x", padx=16, pady=14)
             return inner
@@ -99,60 +105,84 @@ class App:
         self.url = self.entry(row, text, placeholder_text="Cole o link do vídeo")
         self.url.pack(side="left", fill="x", expand=True)
         self.url.bind("<Return>", lambda e: self.analyze())
-        self.btn_analyze = ctk.CTkButton(row, text="Analisar", command=self.analyze, width=96, height=38,
-                                         corner_radius=8, font=head, fg_color=SHADE, hover_color=EDGE,
-                                         border_width=1, border_color=EDGE, text_color=BONE,
-                                         text_color_disabled=MUTED)
+        self.btn_analyze = ctk.CTkButton(row, text="Analisar", command=self.analyze, width=100, height=38,
+                                         corner_radius=6, font=text, fg_color=ASH, hover_color=SMOKE,
+                                         border_width=1, border_color=SMOKE, text_color=BONE,
+                                         text_color_disabled=GREY)
         self.btn_analyze.pack(side="right", padx=(10, 0))
         meta = ctk.CTkFrame(link, fg_color="transparent")
         meta.pack(fill="x", pady=(12, 0))
-        self.dur_lbl = ctk.CTkLabel(meta, text="", text_color=SPECTRAL, font=head)
+        self.dur_lbl = ctk.CTkLabel(meta, text="", text_color=FROST, font=text)
         self.dur_lbl.pack(side="right", anchor="n", padx=(12, 0))
-        self.title_lbl = ctk.CTkLabel(meta, text="Nenhum vídeo analisado ainda.", text_color=MUTED, font=text,
-                                      anchor="w", justify="left", wraplength=380)
+        self.title_lbl = ctk.CTkLabel(meta, text="Nenhum vídeo analisado ainda.", text_color=GREY, font=italic,
+                                      anchor="w", justify="left", wraplength=390)
         self.title_lbl.pack(side="left", fill="x", expand=True)
 
         trim = card()
         self.mode = ctk.CTkSegmentedButton(trim, values=[WHOLE, PART], command=lambda v: self.toggle_trim(),
-                                           height=34, corner_radius=8, font=text, fg_color=SHADE,
-                                           selected_color=UMBRA, selected_hover_color=UMBRA_HI,
-                                           unselected_color=SHADE, unselected_hover_color=EDGE,
-                                           text_color=BONE, text_color_disabled=MUTED)
+                                           height=34, corner_radius=6, font=text, fg_color=ASH,
+                                           selected_color="#3a3a42", selected_hover_color="#46464f",
+                                           unselected_color=ASH, unselected_hover_color=SMOKE,
+                                           text_color=BONE, text_color_disabled=GREY)
         self.mode.set(WHOLE)
         self.mode.pack(fill="x")
         times = ctk.CTkFrame(trim, fg_color="transparent")
         times.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(times, text="De", text_color=MUTED, font=text).pack(side="left")
+        ctk.CTkLabel(times, text="de", text_color=GREY, font=italic).pack(side="left")
         self.start = self.entry(times, text, width=84, justify="center")
-        self.start.pack(side="left", padx=(8, 16))
-        ctk.CTkLabel(times, text="até", text_color=MUTED, font=text).pack(side="left")
+        self.start.pack(side="left", padx=(8, 14))
+        ctk.CTkLabel(times, text="até", text_color=GREY, font=italic).pack(side="left")
         self.end = self.entry(times, text, width=84, justify="center")
         self.end.pack(side="left", padx=8)
-        self.span_lbl = ctk.CTkLabel(times, text="", text_color=MUTED, font=small)
+        self.span_lbl = ctk.CTkLabel(times, text="", text_color=FROST, font=italic)
         self.span_lbl.pack(side="right")
         for field in (self.start, self.end):
             field.bind("<KeyRelease>", lambda e: self.update_span())
 
-        self.bar = ctk.CTkProgressBar(page, height=4, corner_radius=2, fg_color=SHADE, progress_color=SPECTRAL)
-        self.bar.set(0)
-        self.bar.pack(fill="x", pady=(6, 14))
-        self.btn_dl = ctk.CTkButton(page, text="Baixar", command=self.download, height=46, corner_radius=10,
-                                    font=font("Bahnschrift SemiBold", 16), fg_color=UMBRA, hover_color=UMBRA_HI,
-                                    text_color=BONE, text_color_disabled="#8f86b8")
+        # barra de progresso: uma fileira de cruzes que acendem
+        self.lit = tk.PhotoImage(file=os.path.join(ASSETS, "cross_lit.png"))
+        self.dim = tk.PhotoImage(file=os.path.join(ASSETS, "cross_dim.png"))
+        w, gap = self.lit.width(), 7
+        self.bar = tk.Canvas(page, bg=INK, highlightthickness=0, height=self.lit.height(),
+                             width=CROSSES * w + (CROSSES - 1) * gap)
+        self.bar.pack(pady=(8, 12))
+        self.crosses = [self.bar.create_image(i * (w + gap), 0, image=self.dim, anchor="nw") for i in range(CROSSES)]
+
+        self.btn_dl = ctk.CTkButton(page, text="Baixar", command=self.download, height=46, corner_radius=8,
+                                    font=serif(17, weight="bold"), fg_color=BONE, hover_color="#c4c0c9",
+                                    text_color=INK, text_color_disabled=GREY)
         self.btn_dl.pack(fill="x")
-        self.status = ctk.CTkLabel(page, text="", text_color=MUTED, font=small, wraplength=500)
+        self.status = ctk.CTkLabel(page, text="", text_color=GREY, font=italic, wraplength=500)
         self.status.pack(pady=(10, 0))
         self.set_ready(False)
 
     def entry(self, parent, font, **kw):
-        return ctk.CTkEntry(parent, height=38, corner_radius=8, font=font, fg_color=SHADE, border_width=1,
-                            border_color=EDGE, text_color=BONE, placeholder_text_color=MUTED, **kw)
+        return ctk.CTkEntry(parent, height=38, corner_radius=6, font=font, fg_color=ASH, border_width=1,
+                            border_color=SMOKE, text_color=BONE, placeholder_text_color=GREY, **kw)
 
     def ui(self, fn, *a, **k):  # devolve o trabalho da thread pro loop do tkinter
         self.root.after(0, lambda: fn(*a, **k))
 
-    def say(self, text, color=MUTED):
+    def say(self, text, color=GREY):
         self.status.configure(text=text, text_color=color)
+
+    # cruzes
+    def progress(self, frac):
+        n = lit_count(frac)
+        for i, c in enumerate(self.crosses):
+            self.bar.itemconfigure(c, image=self.lit if i < n else self.dim)
+
+    def sweep(self, step=0):  # corte sem progresso conhecido: uma cruz acesa vai e volta
+        pos = step % (2 * CROSSES - 2)
+        pos = pos if pos < CROSSES else 2 * CROSSES - 2 - pos
+        for i, c in enumerate(self.crosses):
+            self.bar.itemconfigure(c, image=self.lit if i == pos else self.dim)
+        self.sweep_job = self.root.after(120, self.sweep, step + 1)
+
+    def stop_sweep(self):
+        if self.sweep_job:
+            self.root.after_cancel(self.sweep_job)
+            self.sweep_job = None
 
     def set_ready(self, ready):
         can_trim = ready and bool(self.info and self.info.get("duration"))
@@ -165,7 +195,7 @@ class App:
     def toggle_trim(self):
         on = self.mode.get() == PART
         for field in (self.start, self.end):
-            field.configure(state="normal" if on else "disabled", text_color=BONE if on else MUTED)
+            field.configure(state="normal" if on else "disabled", text_color=BONE if on else GREY)
         self.update_span()
 
     def update_span(self):
@@ -181,7 +211,7 @@ class App:
         self.enable_dl(not on and bool(self.info))
 
     def enable_dl(self, on):  # o CTkButton não apaga a cor sozinho quando desativado
-        self.btn_dl.configure(state="normal" if on else "disabled", fg_color=UMBRA if on else SHADE)
+        self.btn_dl.configure(state="normal" if on else "disabled", fg_color=BONE if on else ASH)
 
     # analisar link
     def analyze(self):
@@ -204,7 +234,7 @@ class App:
     def analyzed(self, info):
         self.info = info
         dur = info.get("duration")
-        self.title_lbl.configure(text=info.get("title", "Sem título"), text_color=BONE)
+        self.title_lbl.configure(text=info.get("title", "Sem título"), text_color=BONE, font=self.text_font)
         self.dur_lbl.configure(text=fmt_time(dur) if dur else "ao vivo")
         for field, value in ((self.start, "0:00"), (self.end, fmt_time(dur) if dur else "")):
             field.configure(state="normal")
@@ -212,13 +242,13 @@ class App:
             field.insert(0, value)
         self.set_ready(True)
         self.busy(False)
+        self.progress(0)
         self.say("Link válido. Baixe o vídeo inteiro ou escolha um trecho.")
 
     def fail(self, err):
         self.busy(False)
-        self.bar.stop()
-        self.bar.configure(mode="determinate")
-        self.bar.set(0)
+        self.stop_sweep()
+        self.progress(0)
         self.say(str(err).replace("ERROR: ", "").splitlines()[0][:180], WARN)
 
     # baixar
@@ -233,11 +263,9 @@ class App:
                 return self.say(f"O trecho precisa ficar entre 0:00 e {fmt_time(self.info['duration'])}, "
                                 "com o fim depois do início.", WARN)
             section = (a, b)
-            self.bar.configure(mode="indeterminate")  # o ffmpeg não informa progresso do corte
-            self.bar.start()
+            self.sweep()  # o ffmpeg não informa progresso do corte
         else:
-            self.bar.configure(mode="determinate")
-            self.bar.set(0)
+            self.progress(0)
         self.busy(True)
         self.say("Baixando e cortando o trecho…" if section else "Baixando…")
         threading.Thread(target=self._download, args=(self.info["webpage_url"], section), daemon=True).start()
@@ -258,13 +286,12 @@ class App:
 
     def on_progress(self, d):
         total = d.get("total_bytes") or d.get("total_bytes_estimate")
-        if d["status"] == "downloading" and total:
-            self.ui(self.bar.set, d["downloaded_bytes"] / total)
+        if d["status"] == "downloading" and total and not self.sweep_job:
+            self.ui(self.progress, d["downloaded_bytes"] / total)
 
     def done(self, path):
-        self.bar.stop()
-        self.bar.configure(mode="determinate")
-        self.bar.set(1)
+        self.stop_sweep()
+        self.progress(1)
         self.busy(False)
         self.say(f"Salvo em Downloads: {os.path.basename(path)}", BONE)
 
