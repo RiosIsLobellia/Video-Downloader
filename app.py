@@ -32,7 +32,7 @@ RAIN_COUNT, RAIN_SUB = 14, 4  # cruzes caindo no fundo; quadros de 1/4 de pixel 
 TITLE_FRAMES, SPARK_LEVELS = 170, 20  # onda do título (1 px por quadro, ~2,8 s) e estágios de cada brilho
 TAB_FLAP, TAB_SHINE, TAB_FADE = 34, 34, 17  # ornamento das abas: asas, reflexo, apagar
 FOLD_STEPS = 25  # gaveta que fecha/abre o painel de corte (~0,4 s)
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 FONTS = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -252,6 +252,42 @@ class Screen:
         self.user.ReleaseDC(self.hwnd, dc)
 
 
+def scale_frames(sheet, n, s, vertical=True):
+    """Redimensiona uma folha de n quadros quadro a quadro (sem um quadro vazar no vizinho)."""
+    if s == 1:
+        return sheet
+    w, h = (sheet.width, sheet.height // n) if vertical else (sheet.width // n, sheet.height)
+    nw, nh = max(1, round(w * s)), max(1, round(h * s))
+    out = Image.new("RGBA", (nw, nh * n) if vertical else (nw * n, nh))
+    for i in range(n):
+        box = (0, i * h, w, (i + 1) * h) if vertical else (i * w, 0, (i + 1) * w, h)
+        out.paste(sheet.crop(box).resize((nw, nh), Image.LANCZOS), (0, i * nh) if vertical else (i * nw, 0))
+    return out
+
+
+def work_area(hwnd):
+    """Área útil (sem a barra de tarefas) do monitor onde a janela está, em pixels reais."""
+    info = ctypes.create_string_buffer(40)  # MONITORINFO
+    struct.pack_into("<I", info, 0, 40)
+    user = ctypes.windll.user32
+    user.MonitorFromWindow.restype = wintypes.HMONITOR
+    user.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_char_p]
+    user.GetMonitorInfoW(user.MonitorFromWindow(hwnd, 2), info)  # MONITOR_DEFAULTTONEAREST
+    return struct.unpack_from("<4i", info, 20)  # rcWork: esquerda, topo, direita, base
+
+
+def fit_factor(dpi, work_w, work_h):
+    """Quanto encolher a janela (além da escala do Windows) para ela caber no monitor; em passos de 5%."""
+    f = min(1.0, (work_h - 48 * dpi) / (H * dpi), (work_w - 16 * dpi) / (W * dpi))  # 48: barra de título + folga
+    return max(0.5, math.floor(f * 20 + 1e-9) / 20)
+
+
+def place(widget, **kw):
+    """place do Tk em pixels reais: o layout aqui já vem multiplicado pela escala (o do ctk recusa largura/altura)."""
+    tk.Place.place_configure(widget, **kw)
+
+
 class App:
     def __init__(self, root):
         self.root, self.info, self.sweep_job, self.sparks = root, None, None, []
@@ -267,55 +303,32 @@ class App:
 
         text, soft = sans(14), sans(13)
 
-        # a janela inteira é um canvas: só assim as cruzes do fundo passam por trás de tudo
-        # (no Tk, cada label/frame cobriria o fundo com um retângulo opaco)
-        # shortcut: posições em pixels assumem a escala de tela 100%; com 125%+ usar ScalingTracker do ctk
-        self.bg = bg = tk.Canvas(root, bg=INK, highlightthickness=0)
-        bg.pack(fill="both", expand=True)
-        cx = W // 2
+        # a janela inteira é um frame SEM fundo: o Tk nunca pinta nada nele, então nada apaga a cena que
+        # desenhamos por baixo dos componentes (um canvas repintava de preto ao mudar de tamanho, de cursor...)
+        self.view = view = tk.Frame(root, bg="")
+        view.pack(fill="both", expand=True)
 
-        # chuva de cruzes coloridas desfocadas, sempre descendo; criada primeiro para ficar no fundo
-        self.rain_sheets = {}  # altura do quadro (camada de profundidade) -> folhas de cada cor
+        # imagens na escala 100%; relayout() gera as versões na escala da tela
+        self.base = {"title": {VIDEO: load("title_frames.png"), GIF: load("title_frames_red.png")},
+                     "spark": load("sparkle_frames.png"), "lit": load("cross_lit.png"), "dim": load("cross_dim.png"),
+                     "tab": {VIDEO: load("tab_blue.png"), GIF: load("tab_red.png")}, "rain": {}}
         for f in sorted(os.listdir(os.path.join(ASSETS, "rain"))):
             sheet = load(os.path.join("rain", f))
-            self.rain_sheets.setdefault(sheet.height // RAIN_SUB, []).append(sheet)
-        self.rain = []
-        # as menores (mais longe) são criadas primeiro: quando se cruzam, a mais perto fica na frente
-        for fh in sorted(random.choice(list(self.rain_sheets)) for _ in range(RAIN_COUNT)):
-            sheet, x, y = random.choice(self.rain_sheets[fh]), random.randrange(W), random.uniform(-80, H)
-            layer = self.add(Layer(sheet, x - sheet.width // 2, y - fh // 2, h=fh))
-            # [camada, px/s, y exato, posição desenhada em 1/4 px, altura do quadro, x]
-            self.rain.append([layer, fall_speed(fh), y, None, fh, x])
-
-        # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
-        self.title_sheets = {VIDEO: load("title_frames.png"), GIF: load("title_frames_red.png")}
-        tw, th = self.title_sheets[VIDEO].width, self.title_sheets[VIDEO].height // TITLE_FRAMES
-        self.title_h, self.title_i = th, 0
-        self.title = self.add(Layer(self.title_sheets[VIDEO], cx - tw // 2, 18, h=th))
-        self.spark_sheet = load("sparkle_frames.png")
-        cy, m = 18 + th // 2, 16  # m: margem em volta das letras dentro de cada quadro
-        self.text_box = (cx - tw / 2 + m, cy - th / 2 + m, cx + tw / 2 - m, cy + th / 2 - m)
-
-        y = 18 + th + 4
-        self.add_text(text_image("·   ─────────   ✶   ─────────   ·", font(12, file="seguisym.ttf"), "#55535c"),
-                      cx, y)
-        self.add_text(text_image("Baixe vídeos inteiros, ou só o trecho que importa.", font(16), GREY), cx, y + 24)
-        self.y = y + 70
-
-        def place(widget, gap, tags=()):  # empilha um componente no canvas e desce o cursor
-            item = bg.create_window(cx, self.y, window=widget, anchor="n", width=W - 52, tags=tags)
-            widget.update_idletasks()
-            self.y += widget.winfo_reqheight() + gap
-            return item
+            self.base["rain"].setdefault(sheet.height // RAIN_SUB, []).append(sheet)
+        # chuva em coordenadas da janela a 100%: [px/s, y exato, x, camada (altura a 100%), cor, quadro desenhado]
+        # as menores (mais longe) vêm primeiro: quando se cruzam, a mais perto fica na frente
+        self.rain = [[fall_speed(fh), random.uniform(-80, H), random.randrange(W), fh,
+                      random.randrange(len(self.base["rain"][fh])), None]
+                     for fh in sorted(random.choice(list(self.base["rain"])) for _ in range(RAIN_COUNT))]
 
         def card():
-            c = ctk.CTkFrame(bg, fg_color=CRYPT, bg_color=INK, corner_radius=12, border_width=1,
+            c = ctk.CTkFrame(view, fg_color=CRYPT, bg_color=INK, corner_radius=12, border_width=1,
                              border_color=SMOKE)
             inner = ctk.CTkFrame(c, fg_color="transparent")
             inner.pack(fill="x", padx=16, pady=14)
             return c, inner
 
-        link_card, link = card()
+        self.link_card, link = card()
         row = ctk.CTkFrame(link, fg_color="transparent")
         row.pack(fill="x")
         self.url = self.entry(row, text, placeholder_text="Cole o link do vídeo")
@@ -333,9 +346,8 @@ class App:
         self.title_lbl = ctk.CTkLabel(meta, text="Nenhum vídeo analisado ainda.", text_color=GREY, font=soft,
                                       anchor="w", justify="left", wraplength=390)
         self.title_lbl.pack(side="left", fill="x", expand=True)
-        place(link_card, 10)
 
-        trim_card, trim = card()
+        self.trim_card, trim = card()
         self.mode = ctk.CTkSegmentedButton(trim, values=[WHOLE, PART], command=lambda v: self.toggle_trim(),
                                            height=34, corner_radius=6, font=text, fg_color=ASH,
                                            selected_color="#3a3a42", selected_hover_color="#46464f",
@@ -355,60 +367,29 @@ class App:
         self.span_lbl.pack(side="right")
         for field in (self.start, self.end):
             field.bind("<KeyRelease>", lambda e: self.update_span())
-        # o painel do corte some na aba GIFs; tudo abaixo dele (tag "below" e self.below) sobe junto
-        self.trim_top = self.y
-        self.trim_win = place(trim_card, 18)
-        self.trim_h, self.fold_gap = trim_card.winfo_reqheight(), self.y - self.trim_top
-        self.trim_open, self.fold_t, self.below_shift = True, None, 0
 
-        # barra de progresso: uma fileira de cruzes que acendem; cada estado é uma imagem montada aqui
-        lit, dim = load("cross_lit.png"), load("cross_dim.png")
-        w, gap = lit.width, 7
-
-        def bar(is_lit):
-            img = Image.new("RGBA", (CROSSES * w + (CROSSES - 1) * gap, lit.height))
-            for i in range(CROSSES):
-                img.paste(lit if is_lit(i) else dim, (i * (w + gap), 0))
-            return img
-
-        self.bar_fill = [bar(lambda i, n=n: i < n) for n in range(CROSSES + 1)]  # 0 a 12 acesas
-        self.bar_sweep = [bar(lambda i, p=p: i == p) for p in range(CROSSES)]  # só a cruz p acesa
-        self.bar_img = self.bar_fill[0]
-        self.bar = self.add(Layer(self.bar_img, cx - self.bar_img.width // 2, self.y))
-        self.y += lit.height + 12
-
-        self.btn_dl = ctk.CTkButton(bg, text="Baixar", command=self.download, height=46, corner_radius=8,
+        self.btn_dl = ctk.CTkButton(view, text="Baixar", command=self.download, height=46, corner_radius=8,
                                     font=sans(16, "bold"), fg_color=BONE, bg_color=INK, hover_color="#c4c0c9",
                                     text_color=INK, text_color_disabled=GREY)
-        place(self.btn_dl, 12, tags="below")
-        self.status_font = font(13)
-        self.status = self.add(Layer(Image.new("RGBA", (1, 1)), cx, self.y))
-        self.below = [self.bar, self.status]
 
-        # abas do rodapé: nome + ornamento cromado; a escolhida acende na cor do título
-        n = TAB_FLAP + TAB_SHINE + TAB_FADE
-        self.orn, self.tab_lbl, self.tab_x, self.tab_color, self.tab_anim, self.tab_hit = {}, {}, {}, {}, {}, {}
-        self.tab_font = font(15, bold=True)
-        for i, (kind, name) in enumerate(((VIDEO, "tab_blue.png"), (GIF, "tab_red.png"))):
-            sheet = load(name)
-            self.tab_h = sheet.height // n
-            x = round(cx + (W - 52) / 4 * (-1 if i == 0 else 1))  # centro de cada metade
-            self.tab_x[kind] = x
-            self.tab_lbl[kind] = self.add(Layer(Image.new("RGBA", (1, 1)), x, H - 76))
-            self.orn[kind] = self.add(Layer(sheet, x - sheet.width // 2, H - 36 - self.tab_h // 2, h=self.tab_h,
-                                            sy=(n - 1) * self.tab_h))  # último quadro: fantasma
-            self.tab_hit[kind] = (x - 110, H - 96, x + 110, H - 4)
-        self.kind, self.tabs_locked, self.hover = None, False, None
-        bg.bind("<Button-1>", self.on_tab_click)
-        bg.bind("<Motion>", self.on_tab_hover)
-        # a janela foi descoberta ou restaurada: o Tk pinta de preto e nós repintamos logo depois
-        bg.bind("<Expose>", lambda e: (self.dirty.append((e.x, e.y, e.x + e.width, e.y + e.height)),
-                                       self.root.after_idle(self.flush)))
-        self.screen = Screen(bg.winfo_id())
-        self.switch_kind(VIDEO)
+        self.kind, self.tabs_locked, self.hover = VIDEO, False, None
+        # a aba inicial bate as asas e acende; o quadro atual de cada ornamento e a fila do que falta tocar
+        self.tab_anim = {VIDEO: list(range(TAB_FLAP + TAB_SHINE)), GIF: []}
+        self.orn_frame = {VIDEO: 0, GIF: TAB_FLAP + TAB_SHINE + TAB_FADE - 1}  # último quadro: fantasma
+        self.trim_open, self.fold_t, self.openness = True, None, 1.0
+        self.title_i, self.status_text, self.status_color, self.bar_state = 0, "", GREY, ("fill", 0)
+        self.scale, self.scaled, self.size = None, {}, (1, 1)
+        view.bind("<Button-1>", self.on_tab_click)
+        view.bind("<Motion>", self.on_tab_hover)
+        # parte da janela reapareceu (estava coberta, minimizada...): repinta logo depois do Tk
+        view.bind("<Expose>", lambda e: (self.dirty.append((e.x, e.y, e.x + e.width, e.y + e.height)),
+                                         self.root.after_idle(self.flush)))
+        view.bind("<Configure>", self.on_resize)
+        self.screen = Screen(view.winfo_id())
+        self.relayout()
         self.set_ready(False)
-        self.dirty.append((0, 0, W, H))
-        self.frame_pending, self.last_when = False, time.perf_counter()
+        self.frame_pending, self.last_when, self.checked_at = False, time.perf_counter(), 0.0
+        root.after(50, self.fit_screen, True)
         threading.Thread(target=self.pace, daemon=True).start()
 
     def entry(self, parent, font, **kw):
@@ -418,15 +399,124 @@ class App:
     def ui(self, fn, *a, **k):  # devolve o trabalho da thread pro loop do tkinter
         self.root.after(0, lambda: fn(*a, **k))
 
+    # escala: a janela é desenhada a 560x700 vezes a escala do monitor (125%, 150%...) e encolhe se não couber
+    def fit_screen(self, center=False):
+        """Ajusta a escala extra do ctk para a janela caber no monitor atual (monitor pequeno -> tudo menor)."""
+        dpi = ctk.ScalingTracker.get_window_dpi_scaling(self.root)
+        left, top, right, bottom = work_area(self.root.winfo_id())
+        f = fit_factor(dpi, right - left, bottom - top)
+        if f != ctk.ScalingTracker.widget_scaling:
+            ctk.set_widget_scaling(f)
+            ctk.set_window_scaling(f)
+        if center:  # na abertura: centraliza no monitor (posição em pixels reais, sem a escala do ctk)
+            self.root.update_idletasks()
+            w, h = self.root.winfo_width(), self.root.winfo_height()
+            x, y = left + max(0, (right - left - w) // 2), top + max(0, (bottom - top - h - 32) // 2)
+            tk.Wm.wm_geometry(self.root, f"+{x}+{y}")
+
+    def relayout(self):
+        """Monta a cena e posiciona os componentes na escala atual. Roda na abertura e quando a escala muda
+        (janela levada para outro monitor). Posições na janela a 100% multiplicadas por s."""
+        s = self.scale = ctk.ScalingTracker.get_widget_scaling(self.root)
+
+        def P(v):
+            return int(round(v * s))
+
+        self.P = P
+        sc = self.scaled.get(s)
+        if sc is None:  # imagens na escala da tela; guardadas para ir e voltar entre monitores sem refazer
+            b = self.base
+            sc = self.scaled[s] = {
+                "title": {k: scale_frames(v, TITLE_FRAMES, s) for k, v in b["title"].items()},
+                "tab": {k: scale_frames(v, TAB_FLAP + TAB_SHINE + TAB_FADE, s) for k, v in b["tab"].items()},
+                "spark": scale_frames(b["spark"], SPARK_LEVELS, s, vertical=False),
+                "rain": {fh: [scale_frames(sh, RAIN_SUB, s) for sh in sheets] for fh, sheets in b["rain"].items()},
+                "lit": scale_frames(b["lit"], 1, s), "dim": scale_frames(b["dim"], 1, s)}
+        self.sc, cx, layers = sc, P(W / 2), []
+        self.sparks = []
+        for drop in self.rain:
+            sheet = sc["rain"][drop[3]][drop[4]]
+            fh = sheet.height // RAIN_SUB
+            drop[5] = None  # força redesenho na nova escala
+            layers.append(Layer(sheet, 0, 0, h=fh))
+        self.rain_layers = layers[:]
+
+        # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
+        tsheet = sc["title"][self.kind]
+        tw, th = tsheet.width, tsheet.height // TITLE_FRAMES
+        self.title_h = th
+        self.title = Layer(tsheet, cx - tw // 2, P(18), h=th, sy=self.title_i * th)
+        layers.append(self.title)
+        cy, m = P(18) + th // 2, P(16)  # m: margem em volta das letras dentro de cada quadro
+        self.text_box = (cx - tw / 2 + m, cy - th / 2 + m, cx + tw / 2 - m, cy + th / 2 - m)
+        y = P(18) + th + P(4)
+        for img, top in ((text_image("·   ─────────   ✶   ─────────   ·", font(P(12), file="seguisym.ttf"),
+                                     "#55535c"), y),
+                         (text_image("Baixe vídeos inteiros, ou só o trecho que importa.", font(P(16)), GREY),
+                          y + P(24))):
+            layers.append(Layer(img, cx - img.width // 2, top))
+        y += P(70)
+
+        # componentes empilhados; o painel do corte some na aba GIFs e o que está abaixo dele sobe junto
+        card_w = P(W - 52)
+        for widget in (self.link_card, self.trim_card, self.btn_dl):
+            widget.update_idletasks()
+        place(self.link_card, x=cx, y=y, anchor="n", width=card_w)
+        y += self.link_card.winfo_reqheight() + P(10)
+        self.trim_top, self.trim_h = y, self.trim_card.winfo_reqheight()
+        y += self.trim_h + P(18)
+        self.fold_gap = y - self.trim_top
+
+        # barra de progresso: uma fileira de cruzes que acendem; cada estado é uma imagem montada aqui
+        lit, dim = sc["lit"], sc["dim"]
+        cw, gap = lit.width, P(7)
+
+        def bar(is_lit):
+            img = Image.new("RGBA", (CROSSES * cw + (CROSSES - 1) * gap, lit.height))
+            for i in range(CROSSES):
+                img.paste(lit if is_lit(i) else dim, (i * (cw + gap), 0))
+            return img
+
+        self.bar_fill = [bar(lambda i, n=n: i < n) for n in range(CROSSES + 1)]  # 0 a 12 acesas
+        self.bar_sweep = [bar(lambda i, p=p: i == p) for p in range(CROSSES)]  # só a cruz p acesa
+        self.bar_img = (self.bar_fill if self.bar_state[0] == "fill" else self.bar_sweep)[self.bar_state[1]]
+        self.bar_y = y
+        self.bar = Layer(self.bar_img, cx - self.bar_img.width // 2, y)
+        layers.append(self.bar)
+        y += lit.height + P(12)
+        self.btn_y = y
+        place(self.btn_dl, x=cx, y=y, anchor="n", width=card_w)
+        y += self.btn_dl.winfo_reqheight() + P(12)
+        self.status_y, self.status_font = y, font(P(13))
+        self.status = Layer(Image.new("RGBA", (1, 1)), cx, y)
+        layers.append(self.status)
+
+        # abas do rodapé: nome + ornamento cromado; a escolhida acende na cor do título
+        self.orn, self.tab_lbl, self.tab_x, self.tab_color, self.tab_hit = {}, {}, {}, {}, {}
+        self.tab_font = font(P(15), bold=True)
+        for i, kind in enumerate((VIDEO, GIF)):
+            sheet = sc["tab"][kind]
+            self.tab_h = sheet.height // (TAB_FLAP + TAB_SHINE + TAB_FADE)
+            x = P(W / 2 + (W - 52) / 4 * (-1 if i == 0 else 1))  # centro de cada metade
+            self.tab_x[kind] = x
+            self.tab_lbl[kind] = Layer(Image.new("RGBA", (1, 1)), x, P(H - 76))
+            self.orn[kind] = Layer(sheet, x - sheet.width // 2, P(H - 36) - self.tab_h // 2, h=self.tab_h,
+                                   sy=self.orn_frame[kind] * self.tab_h)
+            layers += [self.tab_lbl[kind], self.orn[kind]]
+            self.tab_hit[kind] = (x - P(110), P(H - 96), x + P(110), P(H - 4))
+
+        self.layers = layers
+        self.say(self.status_text, self.status_color)
+        self.paint_tab_labels()
+        self.apply_fold()
+        self.dirty = [(0, 0) + self.size]
+
+    def on_resize(self, e):
+        self.size = (e.width, e.height)
+        self.dirty.append((0, 0, e.width, e.height))
+        self.root.after_idle(self.flush)
+
     # cena
-    def add(self, layer):
-        self.layers.append(layer)
-        self.dirty.append(layer.box)
-        return layer
-
-    def add_text(self, img, cx, top):
-        return self.add(Layer(img, cx - img.width // 2, top))
-
     def put(self, layer, **changes):
         """Muda uma camada e marca para redesenho onde ela estava e onde ficou."""
         old = layer.box
@@ -442,9 +532,10 @@ class App:
         rects, self.dirty = self.dirty, []
         if not rects or self.root.state() == "iconic":
             return
+        w, h = self.size
         tiles = []
         for r in rects:
-            x0, y0, x1, y1 = max(0, r[0]), max(0, r[1]), min(W, r[2]), min(H, r[3])
+            x0, y0, x1, y1 = max(0, r[0]), max(0, r[1]), min(w, r[2]), min(h, r[3])
             if x0 >= x1 or y0 >= y1:
                 continue
             tile = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 255))
@@ -461,8 +552,9 @@ class App:
         self.screen.draw(tiles)
 
     def say(self, text, color=GREY):
-        img = text_image(text, self.status_font, color, width=W - 60)
-        self.put(self.status, img=img, w=img.width, h=img.height, x=W // 2 - img.width // 2)
+        self.status_text, self.status_color = text, color
+        img = text_image(text, self.status_font, color, width=self.P(W - 60))
+        self.put(self.status, img=img, w=img.width, h=img.height, x=self.P(W / 2) - img.width // 2)
 
     # animação: uma thread acorda o Tk logo depois de cada refresh do monitor (~60 fps).
     # Timer do Tk não serve: no Windows ele anda de 15,6 em 15,6 ms (tranco) e, com timeBeginPeriod(1),
@@ -488,6 +580,11 @@ class App:
 
     def tick(self, when):
         self.frame_pending = False
+        if when - self.checked_at > 0.5:  # janela mudou de monitor? o ctk ajusta a escala; a cena acompanha
+            self.checked_at = when
+            self.fit_screen()
+            if ctk.ScalingTracker.get_widget_scaling(self.root) != self.scale:
+                self.relayout()
         # a chuva anda pelo relógio dos quadros (não pelo do timer, que oscila): passo sempre igual
         dt, self.last_when = min(0.1, when - self.last_when), when
         self.title_i = (self.title_i + 1) % TITLE_FRAMES
@@ -495,8 +592,9 @@ class App:
         self.fold_step()
         for kind, queue in self.tab_anim.items():
             if queue:
-                self.put(self.orn[kind], sy=queue.pop(0) * self.tab_h)
-        cell = self.spark_sheet.height
+                self.orn_frame[kind] = queue.pop(0)
+                self.put(self.orn[kind], sy=self.orn_frame[kind] * self.tab_h)
+        cell = self.sc["spark"].height
         for spark in self.sparks[:]:
             spark[1] += 0.35  # cada brilho vive ~2 s
             level = spark_level(spark[1])
@@ -506,24 +604,26 @@ class App:
                 self.sparks.remove(spark)
             else:
                 self.put(spark[0], sx=level * cell)
-        for drop in self.rain:
-            layer, speed, y, q, fh, x = drop
-            y += speed * dt
-            if y > H + 60:  # saiu por baixo: volta por cima, com outra cor e coluna
-                y, x = -60, random.randrange(W)
-                layer.img = random.choice(self.rain_sheets[fh])
-            drop[2], drop[5] = y, x
-            q_new = math.floor(y * RAIN_SUB)
-            if q_new != q:  # só redesenha quando a posição em 1/4 de pixel muda
-                drop[3] = q_new
-                self.put(layer, sy=(q_new % RAIN_SUB) * fh, x=x - layer.w // 2, y=q_new // RAIN_SUB - fh // 2)
+        s = self.scale
+        for drop, layer in zip(self.rain, self.rain_layers):
+            drop[1] += drop[0] * dt
+            if drop[1] > H + 60:  # saiu por baixo: volta por cima, com outra cor e coluna
+                drop[1], drop[2] = -60, random.randrange(W)
+                drop[4] = random.randrange(len(self.sc["rain"][drop[3]]))
+                layer.img = self.sc["rain"][drop[3]][drop[4]]
+            q = math.floor(drop[1] * s * RAIN_SUB)
+            if q != drop[5]:  # só redesenha quando a posição em 1/4 de pixel muda
+                drop[5] = q
+                self.put(layer, sy=(q % RAIN_SUB) * layer.h, x=round(drop[2] * s) - layer.w // 2,
+                         y=q // RAIN_SUB - layer.h // 2)
         if len(self.sparks) < 2 and random.random() < 0.009:
             sx, sy = self.spark_spot()
-            spark = Layer(self.spark_sheet, sx - cell // 2, sy - cell // 2, w=cell, h=cell)
+            spark = Layer(self.sc["spark"], sx - cell // 2, sy - cell // 2, w=cell, h=cell)
             self.layers.insert(self.layers.index(self.title) + 1, spark)
             self.dirty.append(spark.box)
             self.sparks.append([spark, 0])
-        # depois do Tk: se um card se mexeu, ele pinta de preto onde o card estava e nós pintamos por cima
+        if when % 2 < 0.017:  # rede de segurança: a cada ~2 s repinta tudo (custa ~5 ms)
+            self.dirty.append((0, 0) + self.size)
         self.root.after_idle(self.flush)
 
     def spark_spot(self):  # um ponto na borda das letras: em cima, embaixo ou nas pontas
@@ -533,17 +633,19 @@ class App:
         return random.choice((left, right)) + random.uniform(-6, 6), random.uniform(top, bottom)
 
     # cruzes
-    def show_bar(self, img):
+    def show_bar(self, kind, n):
+        self.bar_state = (kind, n)
+        img = (self.bar_fill if kind == "fill" else self.bar_sweep)[n]
         if img is not self.bar_img:  # só redesenha quando o estado muda de verdade
             self.bar_img = img
             self.put(self.bar, img=img)
 
     def progress(self, frac):
-        self.show_bar(self.bar_fill[lit_count(frac)])
+        self.show_bar("fill", lit_count(frac))
 
     def sweep(self, step=0):  # corte sem progresso conhecido: uma cruz acesa vai e volta
         pos = step % (2 * CROSSES - 2)
-        self.show_bar(self.bar_sweep[pos if pos < CROSSES else 2 * CROSSES - 2 - pos])
+        self.show_bar("sweep", pos if pos < CROSSES else 2 * CROSSES - 2 - pos)
         self.sweep_job = self.root.after(120, self.sweep, step + 1)
 
     def stop_sweep(self):
@@ -669,32 +771,36 @@ class App:
         old, self.kind = self.kind, kind
         # a nova aba bate as asas e acende; a anterior apaga até virar fantasma
         self.tab_anim[kind] = list(range(TAB_FLAP + TAB_SHINE))
-        if old:
-            self.tab_anim[old] = list(range(TAB_FLAP + TAB_SHINE, TAB_FLAP + TAB_SHINE + TAB_FADE))
+        self.tab_anim[old] = list(range(TAB_FLAP + TAB_SHINE, TAB_FLAP + TAB_SHINE + TAB_FADE))
         self.paint_tab_labels()
-        self.put(self.title, img=self.title_sheets[kind])
+        self.put(self.title, img=self.sc["title"][kind])
         self.btn_dl.configure(text="Baixar GIF" if kind == GIF else "Baixar")
         # GIF sai sempre do vídeo inteiro: o painel de corte fecha como gaveta (e reabre em Vídeo)
         self.trim_open = kind == VIDEO
-        if old:  # trocar no meio da animação inverte a partir de onde está, sem pulo
-            self.fold_t = 0 if self.fold_t is None else 1 - self.fold_t
+        # trocar no meio da animação inverte a partir de onde está, sem pulo
+        self.fold_t = 0 if self.fold_t is None else 1 - self.fold_t
 
     def fold_step(self):
         if self.fold_t is None:
             return
         self.fold_t = min(1.0, self.fold_t + 1 / FOLD_STEPS)
         e = ease(self.fold_t)
-        openness = e if self.trim_open else 1 - e
-        h, shift = fold_layout(openness, self.trim_h, self.fold_gap)
-        self.bg.itemconfigure(self.trim_win, height=h, state="normal" if openness > 0 else "hidden")
-        self.bg.move("below", 0, shift - self.below_shift)
-        for layer in self.below:
-            self.put(layer, y=layer.y + shift - self.below_shift)
-        self.below_shift = shift
-        # o Tk pinta de preto onde os cards estavam; essa faixa toda é repintada depois dele
-        self.dirty.append((0, self.trim_top, W, H - 100))
+        self.openness = e if self.trim_open else 1 - e
+        self.apply_fold()
         if self.fold_t >= 1:
             self.fold_t = None
+
+    def apply_fold(self):
+        h, shift = fold_layout(self.openness, self.trim_h, self.fold_gap)
+        if self.openness > 0:
+            place(self.trim_card, x=self.P(W / 2), y=self.trim_top, anchor="n", width=self.P(W - 52), height=h)
+        else:
+            tk.Place.place_forget(self.trim_card)
+        place(self.btn_dl, y=self.btn_y + shift)
+        self.put(self.bar, y=self.bar_y + shift)
+        self.put(self.status, y=self.status_y + shift)
+        # onde o painel e o botão estavam aparece o fundo: essa faixa toda é repintada
+        self.dirty.append((0, self.trim_top, self.size[0], self.P(H - 100)))
 
     def paint_tab_labels(self):
         for kind, layer in self.tab_lbl.items():
@@ -708,7 +814,7 @@ class App:
                 self.tab_color[kind] = color
                 img = text_image(kind, self.tab_font, color)
                 self.put(layer, img=img, w=img.width, h=img.height, x=self.tab_x[kind] - img.width // 2,
-                         y=H - 76 - img.height // 2)
+                         y=self.P(H - 76) - img.height // 2)
 
     def tab_at(self, event):
         for kind, (x0, y0, x1, y1) in self.tab_hit.items():
@@ -725,7 +831,7 @@ class App:
         kind = self.tab_at(event)
         if kind != self.hover:
             self.hover = kind
-            self.bg.configure(cursor="hand2" if kind and not self.tabs_locked else "")
+            self.view.configure(cursor="hand2" if kind and not self.tabs_locked else "")
             self.paint_tab_labels()
 
     def on_progress(self, d):
