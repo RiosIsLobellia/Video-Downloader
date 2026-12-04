@@ -37,7 +37,7 @@ python app.py
 
 Testes: `python test_app.py`
 
-Gerar o executável: `pip install pyinstaller` e depois `.\build.ps1`. O script cria `dist\Nocturne-<versão>-windows.zip` com o ffmpeg incluído. Antes de compactar, ele baixa, corta e converte um vídeo de teste usando só o que está no pacote.
+Gerar o executável: `pip install pyinstaller` e depois `.\build.ps1`. Para um pacote menor, baixe o `ffmpeg-release-essentials.zip` de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) e coloque `bin\ffmpeg.exe` e `LICENSE` em `vendor\ffmpeg\`. Essa pasta fica fora do git. Sem ela, o script usa o ffmpeg do PATH. O script cria `dist\Nocturne-<versão>-windows.zip` com o ffmpeg incluído. Antes de compactar, ele baixa, corta e converte um vídeo de teste usando só o que está no pacote.
 
 As imagens de `assets/` (título animado, brilhos, cruzes, ícone) já vêm prontas. Para gerá-las de novo depois de mudar a arte em `assets/src`, instale a fonte [Ghosthey](https://www.1001fonts.com/ghosthey-font.html) e rode `python tools/make_assets.py`.
 
@@ -45,5 +45,5 @@ As imagens de `assets/` (título animado, brilhos, cruzes, ícone) já vêm pron
 
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) faz os downloads (Unlicense).
 - [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) é usado na interface (MIT).
-- O [FFmpeg](https://ffmpeg.org) vai incluído no executável, na versão completa de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/). Ele é distribuído sob a licença GPL, que está em `FFMPEG-LICENSE.txt`. O código-fonte está em [ffmpeg.org](https://ffmpeg.org/download.html).
+- O [FFmpeg](https://ffmpeg.org) vai incluído no executável, na versão "essentials" de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/). Ele é distribuído sob a licença GPL, que está em `FFMPEG-LICENSE.txt`. O código-fonte está em [ffmpeg.org](https://ffmpeg.org/download.html).
 - A fonte do título é a [Ghosthey](https://www.1001fonts.com/ghosthey-font.html).
