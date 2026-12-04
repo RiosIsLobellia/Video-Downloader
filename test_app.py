@@ -2,7 +2,14 @@ import os
 import subprocess
 import tempfile
 
-from app import CROSSES, GIF_WIDTH, SPARK_LEVELS, fmt_time, lit_count, parse_time, spark_level, to_gif, unique_path
+from app import (CROSSES, GIF_WIDTH, SPARK_LEVELS, ease, fmt_time, fold_layout, lit_count, parse_time, spark_level,
+                 to_gif, unique_path)
+
+# gaveta: aberta = altura cheia e nada deslocado; fechada = 1 px e o resto sobe o vão inteiro
+assert fold_layout(1, 120, 138) == (120, 0) and fold_layout(0, 120, 138) == (1, -138)
+assert fold_layout(0.5, 120, 138) == (60, -69)
+# inverter no meio não pula: abrir a partir de t equivale a fechar a partir de 1 - t
+assert all(abs(ease(t) - (1 - ease(1 - t))) < 1e-9 for t in (0, 0.2, 0.5, 0.8, 1))
 
 # vídeo de teste de 1 s em 1280 px vira GIF de verdade, reduzido para a largura máxima
 with tempfile.TemporaryDirectory() as d:

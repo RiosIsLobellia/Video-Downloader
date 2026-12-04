@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
-from app import INK, SPARK_LEVELS, TAB_FADE, TAB_FLAP, TAB_SHINE, TITLE_FRAMES  # noqa: E402
+from app import INK, SPARK_LEVELS, TAB_FADE, TAB_FLAP, TAB_SHINE, TITLE_FRAMES, ease  # noqa: E402
 
 ASSETS = os.path.join(ROOT, "assets")
 SRC = os.path.join(ASSETS, "src")
@@ -154,10 +154,6 @@ def rain():
         canvas = canvas.filter(ImageFilter.GaussianBlur(blur))
         canvas.putalpha(canvas.getchannel("A").point(lambda v: v * alpha))
         flatten(canvas).save(os.path.join(out, f"rain_{i:02}.png"))
-
-
-def ease(t):
-    return t * t * (3 - 2 * t)
 
 
 def tab_frames():

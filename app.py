@@ -23,6 +23,7 @@ W, H = 560, 700  # tamanho fixo da janela
 RAIN_COUNT = 14  # cruzes coloridas caindo no fundo ao mesmo tempo
 TITLE_FRAMES, SPARK_LEVELS = 60, 10  # quadros da onda do título e estágios de cada brilho (tools/make_assets.py)
 TAB_FLAP, TAB_SHINE, TAB_FADE = 12, 12, 6  # quadros do ornamento das abas: asas, reflexo, apagar
+FOLD_STEPS = 9  # quadros da gaveta que fecha/abre o painel de corte (~0,4 s)
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
@@ -101,6 +102,16 @@ def cut(sheet, x, y, w, h):
     return img
 
 
+def ease(t):
+    """Suaviza começo e fim de um movimento (t de 0 a 1)."""
+    return t * t * (3 - 2 * t)
+
+
+def fold_layout(openness, full_h, gap):
+    """Altura do painel e deslocamento do que está abaixo dele, para abertura de 0 (fechado) a 1 (aberto)."""
+    return max(1, round(full_h * openness)), -round(gap * (1 - openness))
+
+
 def fall_every(height):
     """A cada quantos quadros a cruz desce 1 px: as maiores (mais perto) descem mais rápido.
     Sempre 1 px inteiro num ritmo fixo: frações de pixel fazem a cruz andar e parar no arredondamento (tranco)."""
@@ -169,10 +180,11 @@ class App:
                        font=sans(16), anchor="n")
         self.y = y + 70
 
-        def place(widget, gap):  # empilha um componente no canvas e desce o cursor
-            bg.create_window(cx, self.y, window=widget, anchor="n", width=W - 52)
+        def place(widget, gap, tags=()):  # empilha um componente no canvas e desce o cursor
+            item = bg.create_window(cx, self.y, window=widget, anchor="n", width=W - 52, tags=tags)
             widget.update_idletasks()
             self.y += widget.winfo_reqheight() + gap
+            return item
 
         def card():
             c = ctk.CTkFrame(bg, fg_color=CRYPT, bg_color=INK, corner_radius=12, border_width=1,
@@ -221,23 +233,27 @@ class App:
         self.span_lbl.pack(side="right")
         for field in (self.start, self.end):
             field.bind("<KeyRelease>", lambda e: self.update_span())
-        place(trim_card, 18)
+        # o painel do corte some na aba GIFs; tudo abaixo dele leva a tag "below" para subir junto
+        trim_top = self.y
+        self.trim_win = place(trim_card, 18)
+        self.trim_h, self.fold_gap = trim_card.winfo_reqheight(), self.y - trim_top
+        self.trim_open, self.fold_t, self.below_shift = True, None, 0
 
         # barra de progresso: uma fileira de cruzes que acendem
         self.lit = tk.PhotoImage(file=os.path.join(ASSETS, "cross_lit.png"))
         self.dim = tk.PhotoImage(file=os.path.join(ASSETS, "cross_dim.png"))
         w, gap = self.lit.width(), 7
         x0 = cx - (CROSSES * w + (CROSSES - 1) * gap) / 2
-        self.crosses = [bg.create_image(x0 + i * (w + gap), self.y, image=self.dim, anchor="nw")
+        self.crosses = [bg.create_image(x0 + i * (w + gap), self.y, image=self.dim, anchor="nw", tags="below")
                         for i in range(CROSSES)]
         self.y += self.lit.height() + 12
 
         self.btn_dl = ctk.CTkButton(bg, text="Baixar", command=self.download, height=46, corner_radius=8,
                                     font=sans(16, "bold"), fg_color=BONE, bg_color=INK, hover_color="#c4c0c9",
                                     text_color=INK, text_color_disabled=GREY)
-        place(self.btn_dl, 12)
+        place(self.btn_dl, 12, tags="below")
         self.status = bg.create_text(cx, self.y, text="", fill=GREY, font=soft, width=W - 60, anchor="n",
-                                     justify="center")
+                                     justify="center", tags="below")
 
         # abas do rodapé: nome + ornamento cromado; a escolhida acende na cor do título
         n = TAB_FLAP + TAB_SHINE + TAB_FADE
@@ -270,6 +286,7 @@ class App:
     # título vivo: avança a onda e a vida de cada brilho a cada 40 ms
     def tick(self, frame=0):
         self.bg.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
+        self.fold_step()
         for kind, queue in self.tab_anim.items():
             if queue:
                 self.bg.itemconfigure(self.tab_items[kind][1], image=self.tab_frames[kind][queue.pop(0)])
@@ -388,7 +405,7 @@ class App:
     # baixar
     def download(self):
         section = None
-        if self.mode.get() == PART:
+        if self.kind == VIDEO and self.mode.get() == PART:
             try:
                 a, b = parse_time(self.start.get()), parse_time(self.end.get())
             except ValueError as e:
@@ -439,6 +456,23 @@ class App:
         self.paint_tab_labels()
         self.title_frames = self.title_sets[kind]
         self.btn_dl.configure(text="Baixar GIF" if kind == GIF else "Baixar")
+        # GIF sai sempre do vídeo inteiro: o painel de corte fecha como gaveta (e reabre em Vídeo)
+        self.trim_open = kind == VIDEO
+        if old:  # trocar no meio da animação inverte a partir de onde está, sem pulo
+            self.fold_t = 0 if self.fold_t is None else 1 - self.fold_t
+
+    def fold_step(self):
+        if self.fold_t is None:
+            return
+        self.fold_t = min(1.0, self.fold_t + 1 / FOLD_STEPS)
+        e = ease(self.fold_t)
+        openness = e if self.trim_open else 1 - e
+        h, shift = fold_layout(openness, self.trim_h, self.fold_gap)
+        self.bg.itemconfigure(self.trim_win, height=h, state="normal" if openness > 0 else "hidden")
+        self.bg.move("below", 0, shift - self.below_shift)
+        self.below_shift = shift
+        if self.fold_t >= 1:
+            self.fold_t = None
 
     def paint_tab_labels(self):
         for kind, (label, _) in self.tab_items.items():
