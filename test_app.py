@@ -1,7 +1,19 @@
 import os
+import subprocess
 import tempfile
 
-from app import CROSSES, SPARK_LEVELS, fmt_time, lit_count, parse_time, spark_level, unique_path
+from app import CROSSES, GIF_WIDTH, SPARK_LEVELS, fmt_time, lit_count, parse_time, spark_level, to_gif, unique_path
+
+# vídeo de teste de 1 s em 1280 px vira GIF de verdade, reduzido para a largura máxima
+with tempfile.TemporaryDirectory() as d:
+    src, dst = os.path.join(d, "clip.mp4"), os.path.join(d, "clip.gif")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30:duration=1",
+                    src], check=True)
+    to_gif(src, dst)
+    with open(dst, "rb") as f:
+        head = f.read(10)
+    assert head[:6] == b"GIF89a", head
+    assert int.from_bytes(head[6:8], "little") == GIF_WIDTH
 
 life = [spark_level(s) for s in range(2 * SPARK_LEVELS + 1)]
 assert life[0] == 0 and max(life[:-1]) == SPARK_LEVELS - 1 and life[-2] == 0 and life[-1] is None

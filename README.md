@@ -15,6 +15,8 @@ python app.py
 
 1. Cole o link e clique em **ANALISAR**.
 2. Opcional: marque **cortar trecho** e preencha início e fim (`1:30`, `90` ou `1:02:03`).
-3. Clique em **BAIXAR**. O arquivo vai para a pasta Downloads.
+3. Clique em **Baixar**. O arquivo vai para a pasta Downloads.
+
+Na aba **GIFs** (rodapé), o mesmo link vira um `.gif` de verdade (15 quadros/s, até 480 px de largura), com ou sem corte de trecho. Útil para os "GIFs" do X, que o site entrega como vídeo.
 
 Teste: `python test_app.py`

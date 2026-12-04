@@ -2,6 +2,9 @@
 import ctypes
 import os
 import random
+import shutil
+import subprocess
+import tempfile
 import threading
 import tkinter as tk
 
@@ -13,8 +16,10 @@ from yt_dlp.utils import download_range_func
 INK, CRYPT, ASH, SMOKE = "#000000", "#0d0d0f", "#1a1a1e", "#2c2c32"
 BONE, GREY, FROST, WARN = "#ece9e4", "#aaa7b1", "#8fa6e8", "#e0657e"
 WHOLE, PART = "Vídeo inteiro", "Só um trecho"
+VIDEO, GIF = "Vídeo", "GIFs"  # abas do rodapé
+GIF_FPS, GIF_WIDTH = 15, 480  # GIF fica pesado rápido: 15 quadros/s e no máximo 480 px de largura
 CROSSES = 12
-W, H = 560, 640  # tamanho fixo da janela
+W, H = 560, 700  # tamanho fixo da janela
 RAIN_COUNT = 14  # cruzes coloridas caindo no fundo ao mesmo tempo
 TITLE_FRAMES, SPARK_LEVELS = 60, 10  # quadros da onda do título e estágios de cada brilho (tools/make_assets.py)
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
@@ -38,12 +43,13 @@ def fmt_time(sec):
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
 
 
-def ydl_opts(section=None, hook=None):
-    """section = (inicio, fim) em segundos para baixar só esse trecho."""
+def ydl_opts(section=None, hook=None, gif=False, out_dir=None):
+    """section = (inicio, fim) em segundos para baixar só esse trecho.
+    gif=True baixa só a imagem (sem áudio, até 720p) para depois virar GIF."""
     name = "%(title).80s"
     opts = {
         "quiet": True, "no_warnings": True, "noplaylist": True,
-        "format": "bv*+ba/b", "merge_output_format": "mp4",
+        "format": "bv*[height<=720]/bv*/b" if gif else "bv*+ba/b", "merge_output_format": "mp4",
         "progress_hooks": [hook] if hook else [],
     }
     if section:
@@ -56,8 +62,20 @@ def ydl_opts(section=None, hook=None):
             "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1",
             "-reconnect_delay_max", "10"]}
         name += f" [{a}s-{b}s]"
-    opts["outtmpl"] = os.path.join(OUT_DIR, name + ".%(ext)s")
+    opts["outtmpl"] = os.path.join(out_dir or OUT_DIR, name + ".%(ext)s")
     return opts
+
+
+def to_gif(src, dst):
+    """Converte vídeo em GIF com paleta própria (sem ela as cores ficam granuladas)."""
+    if src.lower().endswith(".gif"):  # o site já entregou um GIF de verdade
+        return shutil.move(src, dst)
+    vf = (f"fps={GIF_FPS},scale='min({GIF_WIDTH},iw)':-1:flags=lanczos,split[a][b];"
+          "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4")
+    done = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vf", vf, dst],
+                          capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if done.returncode:
+        raise RuntimeError(f"Não foi possível converter para GIF: {done.stderr.strip()[:150]}")
 
 
 def unique_path(path):
@@ -131,9 +149,12 @@ class App:
             self.rain.append([item, fall_every(h), random.randrange(3), h])
 
         # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
-        sheet = tk.PhotoImage(file=os.path.join(ASSETS, "title_frames.png"))
-        fw, fh = sheet.width(), sheet.height() // TITLE_FRAMES
-        self.title_frames = [cut(sheet, 0, i * fh, fw, fh) for i in range(TITLE_FRAMES)]
+        self.title_sets = {}  # aba -> quadros da onda: azul em Vídeo, vermelha em GIFs
+        for kind, name in ((VIDEO, "title_frames.png"), (GIF, "title_frames_red.png")):
+            sheet = tk.PhotoImage(file=os.path.join(ASSETS, name))
+            fw, fh = sheet.width(), sheet.height() // TITLE_FRAMES
+            self.title_sets[kind] = [cut(sheet, 0, i * fh, fw, fh) for i in range(TITLE_FRAMES)]
+        self.title_frames = self.title_sets[VIDEO]
         sp = tk.PhotoImage(file=os.path.join(ASSETS, "sparkle_frames.png"))
         self.spark_frames = [cut(sp, i * sp.height(), 0, sp.height(), sp.height()) for i in range(SPARK_LEVELS)]
         cy = 18 + fh // 2
@@ -216,6 +237,14 @@ class App:
         place(self.btn_dl, 12)
         self.status = bg.create_text(cx, self.y, text="", fill=GREY, font=soft, width=W - 60, anchor="n",
                                      justify="center")
+
+        # abas do rodapé: a cor da aba escolhida acompanha a cor do título
+        self.tabs = ctk.CTkSegmentedButton(bg, values=[VIDEO, GIF], command=self.switch_kind, height=38,
+                                           corner_radius=8, font=sans(14, "bold"), fg_color=CRYPT, bg_color=INK,
+                                           unselected_color=CRYPT, unselected_hover_color=ASH, text_color=BONE)
+        self.tabs.set(VIDEO)
+        bg.create_window(cx, H - 18, window=self.tabs, anchor="s", width=W - 52)
+        self.switch_kind(VIDEO)
         self.set_ready(False)
         self.tick()
 
@@ -299,6 +328,7 @@ class App:
 
     def busy(self, on):
         self.btn_analyze.configure(state="disabled" if on else "normal")
+        self.tabs.configure(state="disabled" if on else "normal")  # trocar de aba no meio mudaria o resultado
         self.enable_dl(not on and bool(self.info))
 
     def enable_dl(self, on):  # o CTkButton não apaga a cor sozinho quando desativado
@@ -359,11 +389,13 @@ class App:
             self.progress(0)
         self.busy(True)
         self.say("Baixando e cortando o trecho…" if section else "Baixando…")
-        threading.Thread(target=self._download, args=(self.info["webpage_url"], section), daemon=True).start()
+        threading.Thread(target=self._download, args=(self.info["webpage_url"], section, self.kind == GIF),
+                         daemon=True).start()
 
-    def _download(self, url, section):
+    def _download(self, url, section, gif):
+        tmp = tempfile.mkdtemp(prefix="nocturne-") if gif else None  # o vídeo do GIF é só intermediário
         try:
-            opts = ydl_opts(section, self.on_progress)
+            opts = ydl_opts(section, self.on_progress, gif=gif, out_dir=tmp)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
                 # o yt-dlp pula arquivos que já existem; escolhemos um nome livre antes
@@ -371,9 +403,25 @@ class App:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.process_ie_result(info, download=True)
             path = info["requested_downloads"][0]["filepath"]
+            if gif:
+                self.ui(self.say, "Convertendo para GIF…")
+                gif_path = unique_path(os.path.join(OUT_DIR, os.path.splitext(os.path.basename(path))[0] + ".gif"))
+                to_gif(path, gif_path)
+                path = gif_path
             self.ui(self.done, path)
         except Exception as e:
             self.ui(self.fail, e)
+        finally:
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+    def switch_kind(self, kind):
+        self.kind = kind
+        self.title_frames = self.title_sets[kind]
+        red = kind == GIF
+        self.tabs.configure(selected_color="#5a1426" if red else "#1c2c55",
+                            selected_hover_color="#6e1a30" if red else "#243868")
+        self.btn_dl.configure(text="Baixar GIF" if red else "Baixar")
 
     def on_progress(self, d):
         total = d.get("total_bytes") or d.get("total_bytes_estimate")

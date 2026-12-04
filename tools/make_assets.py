@@ -74,8 +74,14 @@ def lerp(c1, c2, t):
     return tuple(round(a + (b - a) * t) for a, b in zip(c1, c2))
 
 
-def title():
-    """Quadros empilhados na vertical: o texto com uma onda branco -> azul atravessando as letras."""
+TITLE_PALETTES = {  # arquivo: (branco, meio, cor forte) da onda
+    "title_frames.png": ((246, 248, 255), (160, 214, 255), (46, 128, 255)),  # aba Vídeo: azul
+    "title_frames_red.png": ((255, 246, 246), (255, 150, 160), (225, 24, 48)),  # aba GIFs: vermelho
+}
+
+
+def title(filename, palette):
+    """Quadros empilhados na vertical: o texto com uma onda branco -> cor atravessando as letras."""
     font = ImageFont.truetype(FONT, 76)
     x0, y0, x1, y1 = font.getbbox("Nocturne")
     margin = 16
@@ -84,7 +90,7 @@ def title():
     ImageDraw.Draw(mask).text((margin - x0, margin - y0), "Nocturne", font=font, fill=255)
     glow_mask = mask.filter(ImageFilter.GaussianBlur(9)).point(lambda a: min(255, a * 1.4))
 
-    white, ice, blue = (246, 248, 255), (160, 214, 255), (46, 128, 255)
+    white, ice, blue = palette
     wave = 170  # largura de uma onda, em pixels; a textura repete a cada `wave` para o loop não pular
     tex = Image.new("RGB", (w + wave, h))
     px = tex.load()
@@ -105,7 +111,7 @@ def title():
         text = colors.convert("RGBA")
         text.putalpha(mask)
         sheet.paste(Image.alpha_composite(glow, text), (0, f * h))
-    sheet.save(os.path.join(ASSETS, "title_frames.png"), optimize=True)
+    sheet.save(os.path.join(ASSETS, filename), optimize=True)
 
 
 def sparkles():
@@ -154,6 +160,7 @@ if __name__ == "__main__":
     rain()
     crosses()
     icon()
-    title()
+    for name, colors in TITLE_PALETTES.items():
+        title(name, colors)
     sparkles()
     print("assets gerados")
