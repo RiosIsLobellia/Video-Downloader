@@ -4,6 +4,7 @@ import os
 import random
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import tkinter as tk
@@ -24,8 +25,12 @@ RAIN_COUNT = 14  # cruzes coloridas caindo no fundo ao mesmo tempo
 TITLE_FRAMES, SPARK_LEVELS = 60, 10  # quadros da onda do título e estágios de cada brilho (tools/make_assets.py)
 TAB_FLAP, TAB_SHINE, TAB_FADE = 12, 12, 6  # quadros do ornamento das abas: asas, reflexo, apagar
 FOLD_STEPS = 9  # quadros da gaveta que fecha/abre o painel de corte (~0,4 s)
+VERSION = "1.0.0"
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
+# no executável o ffmpeg vai junto, ao lado do Nocturne.exe; rodando pelo código usa o do sistema
+_BUNDLED = os.path.join(os.path.dirname(sys.executable), "ffmpeg.exe")
+FFMPEG = _BUNDLED if getattr(sys, "frozen", False) and os.path.exists(_BUNDLED) else "ffmpeg"
 
 
 def parse_time(text):
@@ -50,10 +55,12 @@ def ydl_opts(section=None, hook=None, gif=False, out_dir=None):
     gif=True baixa só a imagem (sem áudio, até 720p) para depois virar GIF."""
     name = "%(title).80s"
     opts = {
-        "quiet": True, "no_warnings": True, "noplaylist": True,
+        "quiet": True, "no_warnings": True, "noplaylist": True, "noprogress": True,
         "format": "bv*[height<=720]/bv*/b" if gif else "bv*+ba/b", "merge_output_format": "mp4",
         "progress_hooks": [hook] if hook else [],
     }
+    if FFMPEG != "ffmpeg":
+        opts["ffmpeg_location"] = FFMPEG
     if section:
         a, b = section
         opts["download_ranges"] = download_range_func(None, [(a, b)])
@@ -74,7 +81,7 @@ def to_gif(src, dst):
         return shutil.move(src, dst)
     vf = (f"fps={GIF_FPS},scale='min({GIF_WIDTH},iw)':-1:flags=lanczos,split[a][b];"
           "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4")
-    done = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vf", vf, dst],
+    done = subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", src, "-vf", vf, dst],
                           capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if done.returncode:
         raise RuntimeError(f"Não foi possível converter para GIF: {done.stderr.strip()[:150]}")
@@ -529,7 +536,33 @@ class App:
         self.say(f"Salvo em Downloads: {os.path.basename(path)}", BONE)
 
 
+def selftest(report):
+    """Nocturne.exe --selftest <arquivo>: baixa vídeo inteiro, um trecho e um GIF só com o que vem no pacote.
+    Roda no build (build.ps1) para provar que o executável funciona antes de publicar."""
+    global OUT_DIR
+    OUT_DIR = tempfile.mkdtemp(prefix="nocturne-test-")
+    url, lines = "https://www.youtube.com/watch?v=jNQXAC9IVRw", [f"Nocturne {VERSION}", f"ffmpeg: {FFMPEG}"]
+    try:
+        for label, section in (("inteiro", None), ("trecho", (5, 10))):
+            with yt_dlp.YoutubeDL(ydl_opts(section)) as ydl:
+                path = ydl.extract_info(url)["requested_downloads"][0]["filepath"]
+            lines.append(f"{label}: {os.path.basename(path)} ({os.path.getsize(path)} bytes)")
+        to_gif(path, path + ".gif")
+        lines.append(f"gif: {os.path.getsize(path + '.gif')} bytes")
+        lines.append("OK")
+    except Exception as e:
+        lines.append(f"ERRO: {e!r}")
+    finally:
+        shutil.rmtree(OUT_DIR, ignore_errors=True)
+    with open(report, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
 if __name__ == "__main__":
+    if sys.stdout is None:  # executável sem console: yt-dlp e ffmpeg ainda tentam escrever na saída
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+    if len(sys.argv) == 3 and sys.argv[1] == "--selftest":
+        sys.exit(selftest(sys.argv[2]))
     # sem isso o Windows agrupa a janela com o python.exe e mostra o ícone do Python na barra de tarefas
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("nocturne.downloader")
     ctk.set_appearance_mode("dark")
