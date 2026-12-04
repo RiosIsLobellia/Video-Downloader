@@ -114,8 +114,10 @@ def fold_layout(openness, full_h, gap):
 
 def fall_every(height):
     """A cada quantos quadros a cruz desce 1 px: as maiores (mais perto) descem mais rápido.
-    Sempre 1 px inteiro num ritmo fixo: frações de pixel fazem a cruz andar e parar no arredondamento (tranco)."""
-    return 1 if height >= 100 else 2 if height >= 78 else 3
+    Sempre 1 px inteiro num ritmo fixo: frações de pixel fazem a cruz andar e parar no arredondamento (tranco).
+    Ritmos sempre pares: a chuva só anda nos quadros pares, e nos ímpares o Tk redesenha só o título
+    em vez da janela inteira (o que mais gasta CPU)."""
+    return 2 if height >= 100 else 4 if height >= 78 else 6
 
 
 def spark_level(step):
@@ -158,7 +160,7 @@ class App:
             item = bg.create_image(random.randrange(W), random.randrange(-80, H),
                                    image=random.choice(self.rain_imgs[h]))
             # [item, ritmo, fase, camada]: a fase desencontra os passos para as cruzes não andarem em bloco
-            self.rain.append([item, fall_every(h), random.randrange(3), h])
+            self.rain.append([item, fall_every(h), random.choice((0, 2, 4)), h])  # fase par: só quadros pares
 
         # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
         self.title_sets = {}  # aba -> quadros da onda: azul em Vídeo, vermelha em GIFs
@@ -239,14 +241,23 @@ class App:
         self.trim_h, self.fold_gap = trim_card.winfo_reqheight(), self.y - trim_top
         self.trim_open, self.fold_t, self.below_shift = True, None, 0
 
-        # barra de progresso: uma fileira de cruzes que acendem
-        self.lit = tk.PhotoImage(file=os.path.join(ASSETS, "cross_lit.png"))
-        self.dim = tk.PhotoImage(file=os.path.join(ASSETS, "cross_dim.png"))
-        w, gap = self.lit.width(), 7
-        x0 = cx - (CROSSES * w + (CROSSES - 1) * gap) / 2
-        self.crosses = [bg.create_image(x0 + i * (w + gap), self.y, image=self.dim, anchor="nw", tags="below")
-                        for i in range(CROSSES)]
-        self.y += self.lit.height() + 12
+        # barra de progresso: uma fileira de cruzes que acendem. Cada estado é UMA imagem montada aqui:
+        # o Tk paga um custo fixo por imagem a cada redesenho, e 12 cruzes soltas eram o item mais caro da tela
+        lit = tk.PhotoImage(file=os.path.join(ASSETS, "cross_lit.png"))
+        dim = tk.PhotoImage(file=os.path.join(ASSETS, "cross_dim.png"))
+        w, gap = lit.width(), 7
+
+        def bar(is_lit):
+            img = tk.PhotoImage(width=CROSSES * w + (CROSSES - 1) * gap, height=lit.height())
+            for i in range(CROSSES):
+                img.tk.call(img, "copy", lit if is_lit(i) else dim, "-to", i * (w + gap), 0)
+            return img
+
+        self.bar_fill = [bar(lambda i, n=n: i < n) for n in range(CROSSES + 1)]  # 0 a 12 acesas
+        self.bar_sweep = [bar(lambda i, p=p: i == p) for p in range(CROSSES)]  # só a cruz p acesa
+        self.bar = bg.create_image(cx, self.y, image=self.bar_fill[0], anchor="n", tags="below")
+        self.bar_img = self.bar_fill[0]
+        self.y += lit.height() + 12
 
         self.btn_dl = ctk.CTkButton(bg, text="Baixar", command=self.download, height=46, corner_radius=8,
                                     font=sans(16, "bold"), fg_color=BONE, bg_color=INK, hover_color="#c4c0c9",
@@ -285,7 +296,10 @@ class App:
 
     # título vivo: avança a onda e a vida de cada brilho a cada 40 ms
     def tick(self, frame=0):
-        self.bg.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
+        # título e chuva mudam só nos quadros pares, juntos: nos ímpares quase nada é redesenhado.
+        # A onda pula de 2 em 2 quadros e mantém a velocidade; num degradê suave o salto não aparece.
+        if frame % 2 == 0:
+            self.bg.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
         self.fold_step()
         for kind, queue in self.tab_anim.items():
             if queue:
@@ -316,16 +330,17 @@ class App:
         return random.choice((left, right)) + random.uniform(-6, 6), random.uniform(top, bottom)
 
     # cruzes
+    def show_bar(self, img):
+        if img is not self.bar_img:  # só redesenha quando o estado muda de verdade
+            self.bar_img = img
+            self.bg.itemconfigure(self.bar, image=img)
+
     def progress(self, frac):
-        n = lit_count(frac)
-        for i, c in enumerate(self.crosses):
-            self.bg.itemconfigure(c, image=self.lit if i < n else self.dim)
+        self.show_bar(self.bar_fill[lit_count(frac)])
 
     def sweep(self, step=0):  # corte sem progresso conhecido: uma cruz acesa vai e volta
         pos = step % (2 * CROSSES - 2)
-        pos = pos if pos < CROSSES else 2 * CROSSES - 2 - pos
-        for i, c in enumerate(self.crosses):
-            self.bg.itemconfigure(c, image=self.lit if i == pos else self.dim)
+        self.show_bar(self.bar_sweep[pos if pos < CROSSES else 2 * CROSSES - 2 - pos])
         self.sweep_job = self.root.after(120, self.sweep, step + 1)
 
     def stop_sweep(self):

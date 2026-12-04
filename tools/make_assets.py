@@ -39,8 +39,7 @@ def with_glow(im, pad, radius, color, strength):
 
 def flatten(im, min_light=14):
     """Pré-mistura sobre o preto do fundo e deixa cada pixel 100% opaco ou 100% transparente.
-    O Tk desenha imagens assim por um caminho rápido; meia transparência é misturada por software a cada
-    redesenho, e era isso que gastava a CPU com as cruzes se mexendo.
+    Usado só na chuva: cruzes que se mexem em todo quadro ficam mais baratas assim.
     Só fica opaco o pixel visivelmente mais claro que o preto: a franja quase preta do desfoque vira
     transparente, senão ela tapa o que passa atrás e aparece como borda preta."""
     flat = Image.new("RGBA", im.size, INK)
@@ -57,8 +56,9 @@ def crosses():
     dim = Image.new("RGBA", lit.size, (120, 120, 132, 0))
     dim.paste(cross, (4, 4))
     dim.putalpha(dim.getchannel("A").point(lambda a: a * 0.22))
-    flatten(lit).save(os.path.join(ASSETS, "cross_lit.png"))
-    flatten(dim).save(os.path.join(ASSETS, "cross_dim.png"))
+    # sem flatten: a barra vira uma imagem só no app, então meia transparência custa pouco
+    lit.save(os.path.join(ASSETS, "cross_lit.png"))
+    dim.save(os.path.join(ASSETS, "cross_dim.png"))
 
 
 def icon():
@@ -190,7 +190,7 @@ def tab_frames():
             g.putalpha(halo.filter(ImageFilter.GaussianBlur(6)).point(lambda v: v * 0.75 * bright))
             cell = Image.alpha_composite(cell, g)
         cell.alpha_composite(base, (x, pad))
-        return flatten(cell)
+        return cell  # transparência de verdade: a chuva aparece através do halo e do fantasma
 
     def flap_scale(t):  # recolhe até 60%, abre além do normal (108%) e assenta
         if t < 0.35:
