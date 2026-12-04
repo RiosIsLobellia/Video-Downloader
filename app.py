@@ -22,6 +22,7 @@ CROSSES = 12
 W, H = 560, 700  # tamanho fixo da janela
 RAIN_COUNT = 14  # cruzes coloridas caindo no fundo ao mesmo tempo
 TITLE_FRAMES, SPARK_LEVELS = 60, 10  # quadros da onda do título e estágios de cada brilho (tools/make_assets.py)
+TAB_FLAP, TAB_SHINE, TAB_FADE = 12, 12, 6  # quadros do ornamento das abas: asas, reflexo, apagar
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
@@ -238,12 +239,20 @@ class App:
         self.status = bg.create_text(cx, self.y, text="", fill=GREY, font=soft, width=W - 60, anchor="n",
                                      justify="center")
 
-        # abas do rodapé: a cor da aba escolhida acompanha a cor do título
-        self.tabs = ctk.CTkSegmentedButton(bg, values=[VIDEO, GIF], command=self.switch_kind, height=38,
-                                           corner_radius=8, font=sans(14, "bold"), fg_color=CRYPT, bg_color=INK,
-                                           unselected_color=CRYPT, unselected_hover_color=ASH, text_color=BONE)
-        self.tabs.set(VIDEO)
-        bg.create_window(cx, H - 18, window=self.tabs, anchor="s", width=W - 52)
+        # abas do rodapé: nome + ornamento cromado; a escolhida acende na cor do título
+        n = TAB_FLAP + TAB_SHINE + TAB_FADE
+        self.tab_frames, self.tab_items, self.tab_anim, self.tab_hit = {}, {}, {}, {}
+        for i, (kind, name) in enumerate(((VIDEO, "tab_blue.png"), (GIF, "tab_red.png"))):
+            sheet = tk.PhotoImage(file=os.path.join(ASSETS, name))
+            tw, th = sheet.width(), sheet.height() // n
+            self.tab_frames[kind] = [cut(sheet, 0, j * th, tw, th) for j in range(n)]
+            x = cx + (W - 52) / 4 * (-1 if i == 0 else 1)  # centro de cada metade
+            self.tab_items[kind] = (bg.create_text(x, H - 76, text=kind, font=sans(15, "bold"), fill=GREY),
+                                    bg.create_image(x, H - 36, image=self.tab_frames[kind][-1]))  # -1: fantasma
+            self.tab_hit[kind] = (x - 110, H - 96, x + 110, H - 4)
+        self.kind, self.tabs_locked, self.hover = None, False, None
+        bg.bind("<Button-1>", self.on_tab_click)
+        bg.bind("<Motion>", self.on_tab_hover)
         self.switch_kind(VIDEO)
         self.set_ready(False)
         self.tick()
@@ -261,6 +270,9 @@ class App:
     # título vivo: avança a onda e a vida de cada brilho a cada 40 ms
     def tick(self, frame=0):
         self.bg.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
+        for kind, queue in self.tab_anim.items():
+            if queue:
+                self.bg.itemconfigure(self.tab_items[kind][1], image=self.tab_frames[kind][queue.pop(0)])
         for spark in self.sparks[:]:
             spark[1] += 0.5  # meio estágio por quadro: cada brilho vive ~1,6 s
             level = spark_level(spark[1])
@@ -328,7 +340,8 @@ class App:
 
     def busy(self, on):
         self.btn_analyze.configure(state="disabled" if on else "normal")
-        self.tabs.configure(state="disabled" if on else "normal")  # trocar de aba no meio mudaria o resultado
+        self.tabs_locked = on  # trocar de aba no meio mudaria o resultado
+        self.paint_tab_labels()
         self.enable_dl(not on and bool(self.info))
 
     def enable_dl(self, on):  # o CTkButton não apaga a cor sozinho quando desativado
@@ -416,12 +429,44 @@ class App:
                 shutil.rmtree(tmp, ignore_errors=True)
 
     def switch_kind(self, kind):
-        self.kind = kind
+        if kind == self.kind:
+            return
+        old, self.kind = self.kind, kind
+        # a nova aba bate as asas e acende; a anterior apaga até virar fantasma
+        self.tab_anim[kind] = list(range(TAB_FLAP + TAB_SHINE))
+        if old:
+            self.tab_anim[old] = list(range(TAB_FLAP + TAB_SHINE, TAB_FLAP + TAB_SHINE + TAB_FADE))
+        self.paint_tab_labels()
         self.title_frames = self.title_sets[kind]
-        red = kind == GIF
-        self.tabs.configure(selected_color="#5a1426" if red else "#1c2c55",
-                            selected_hover_color="#6e1a30" if red else "#243868")
-        self.btn_dl.configure(text="Baixar GIF" if red else "Baixar")
+        self.btn_dl.configure(text="Baixar GIF" if kind == GIF else "Baixar")
+
+    def paint_tab_labels(self):
+        for kind, (label, _) in self.tab_items.items():
+            if kind == self.kind:
+                color = BONE
+            elif self.tabs_locked:
+                color = "#55535c"
+            else:
+                color = "#d6d3dc" if kind == self.hover else GREY
+            self.bg.itemconfigure(label, fill=color)
+
+    def tab_at(self, event):
+        for kind, (x0, y0, x1, y1) in self.tab_hit.items():
+            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
+                return kind
+        return None
+
+    def on_tab_click(self, event):
+        kind = self.tab_at(event)
+        if kind and not self.tabs_locked:
+            self.switch_kind(kind)
+
+    def on_tab_hover(self, event):
+        kind = self.tab_at(event)
+        if kind != self.hover:
+            self.hover = kind
+            self.bg.configure(cursor="hand2" if kind and not self.tabs_locked else "")
+            self.paint_tab_labels()
 
     def on_progress(self, d):
         total = d.get("total_bytes") or d.get("total_bytes_estimate")

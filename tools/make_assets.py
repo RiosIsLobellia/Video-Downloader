@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
-from app import INK, SPARK_LEVELS, TITLE_FRAMES  # noqa: E402
+from app import INK, SPARK_LEVELS, TAB_FADE, TAB_FLAP, TAB_SHINE, TITLE_FRAMES  # noqa: E402
 
 ASSETS = os.path.join(ROOT, "assets")
 SRC = os.path.join(ASSETS, "src")
@@ -156,7 +156,72 @@ def rain():
         flatten(canvas).save(os.path.join(out, f"rain_{i:02}.png"))
 
 
+def ease(t):
+    return t * t * (3 - 2 * t)
+
+
+def tab_frames():
+    """Ornamento das abas. Para cada cor, quadros empilhados na vertical:
+    TAB_FLAP (asas recolhem e abrem enquanto acendem) + TAB_SHINE (reflexo atravessa o cromo)
+    + TAB_FADE (apaga até o fantasma cinza). O último quadro do reflexo é o estado aceso em repouso."""
+    src = Image.open(os.path.join(SRC, "ornament.png")).convert("RGBA")
+    src = src.crop(src.getbbox())
+    ow = 170
+    oh = round(src.height * ow / src.width)
+    lit = src.resize((ow, oh), Image.LANCZOS)
+    grey = lit.convert("LA").convert("RGBA")
+    ghost = Image.merge("RGBA", (*grey.split()[:3], grey.getchannel("A").point(lambda a: a * 0.3)))
+    pad = 12
+    cw, ch = round(ow * 1.08) + pad * 2, oh + pad * 2
+
+    def frame(scale, glow_color, bright, shine_x=None):
+        w = max(2, round(ow * scale))
+        base = Image.blend(ghost, lit, bright).resize((w, oh), Image.LANCZOS)
+        if shine_x is not None:  # faixa de luz diagonal, só onde existe ornamento
+            band = Image.new("L", (w, oh))
+            ImageDraw.Draw(band).polygon([(shine_x, 0), (shine_x + 22, 0), (shine_x + 8, oh), (shine_x - 14, oh)],
+                                         fill=255)
+            band = ImageChops.multiply(band.filter(ImageFilter.GaussianBlur(5)), base.getchannel("A"))
+            white = Image.new("RGBA", (w, oh), (255, 255, 255, 0))
+            white.putalpha(band.point(lambda v: v * 0.85))
+            base = Image.alpha_composite(base, white)
+        cell = Image.new("RGBA", (cw, ch))
+        x = (cw - w) // 2
+        if bright > 0:
+            g = Image.new("RGBA", (cw, ch), glow_color + (0,))
+            halo = Image.new("L", (cw, ch))
+            halo.paste(base.getchannel("A"), (x, pad))
+            g.putalpha(halo.filter(ImageFilter.GaussianBlur(6)).point(lambda v: v * 0.75 * bright))
+            cell = Image.alpha_composite(cell, g)
+        cell.alpha_composite(base, (x, pad))
+        return flatten(cell)
+
+    def flap_scale(t):  # recolhe até 60%, abre além do normal (108%) e assenta
+        if t < 0.35:
+            return 1 - 0.4 * ease(t / 0.35)
+        if t < 0.75:
+            return 0.6 + 0.48 * ease((t - 0.35) / 0.4)
+        return 1.08 - 0.08 * ease((t - 0.75) / 0.25)
+
+    for name, color in (("tab_blue.png", (70, 140, 255)), ("tab_red.png", (235, 40, 70))):
+        frames = []
+        for i in range(TAB_FLAP):
+            t = i / (TAB_FLAP - 1)
+            frames.append(frame(flap_scale(t), color, ease(min(1, t * 1.3))))
+        for i in range(TAB_SHINE):
+            t = i / (TAB_SHINE - 1)
+            # o último quadro deixa a faixa fora do ornamento: vira o estado aceso parado
+            frames.append(frame(1, color, 1, -40 + t * (ow + 80)))
+        for i in range(TAB_FADE):
+            frames.append(frame(1, color, 1 - ease((i + 1) / TAB_FADE)))
+        sheet = Image.new("RGBA", (cw, ch * len(frames)))
+        for i, f in enumerate(frames):
+            sheet.paste(f, (0, i * ch))
+        sheet.save(os.path.join(ASSETS, name))
+
+
 if __name__ == "__main__":
+    tab_frames()
     rain()
     crosses()
     icon()
