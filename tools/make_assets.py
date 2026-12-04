@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
-from app import INK, SPARK_LEVELS, TAB_FADE, TAB_FLAP, TAB_SHINE, TITLE_FRAMES, ease  # noqa: E402
+from app import INK, RAIN_SUB, SPARK_LEVELS, TAB_FADE, TAB_FLAP, TAB_SHINE, TITLE_FRAMES, ease  # noqa: E402
 
 ASSETS = os.path.join(ROOT, "assets")
 SRC = os.path.join(ASSETS, "src")
@@ -91,7 +91,7 @@ def title(filename, palette):
     glow_mask = mask.filter(ImageFilter.GaussianBlur(9)).point(lambda a: min(255, a * 1.4))
 
     white, ice, blue = palette
-    wave = 170  # largura de uma onda, em pixels; a textura repete a cada `wave` para o loop não pular
+    wave = TITLE_FRAMES  # largura de uma onda em pixels: a onda anda 1 px por quadro e repete sem pulo
     tex = Image.new("RGB", (w + wave, h))
     px = tex.load()
     for y in range(h):
@@ -153,7 +153,14 @@ def rain():
         canvas.paste(tinted, (pad, pad))
         canvas = canvas.filter(ImageFilter.GaussianBlur(blur))
         canvas.putalpha(canvas.getchannel("A").point(lambda v: v * alpha))
-        flatten(canvas).save(os.path.join(out, f"rain_{i:02}.png"))
+        # RAIN_SUB quadros empilhados, cada um 1/RAIN_SUB de pixel mais abaixo: a cruz lenta desliza
+        # em vez de pular 1 px inteiro de cada vez (o Tk só desenha em pixels inteiros)
+        w, h = canvas.width, canvas.height + 1
+        sheet = Image.new("RGBA", (w, h * RAIN_SUB))
+        for k in range(RAIN_SUB):
+            shifted = canvas.transform((w, h), Image.AFFINE, (1, 0, 0, 0, 1, -k / RAIN_SUB), Image.BICUBIC)
+            sheet.paste(flatten(shifted), (0, k * h))
+        sheet.save(os.path.join(out, f"rain_{i:02}.png"))
 
 
 def tab_frames():

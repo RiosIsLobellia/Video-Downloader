@@ -9,7 +9,7 @@ $ffmpegLicense = Join-Path (Split-Path (Split-Path $ffmpeg)) "LICENSE"
 
 $ErrorActionPreference = "Continue"  # o PyInstaller escreve o log no stderr; no PowerShell 5.1 isso viraria erro
 python -m PyInstaller app.py --noconfirm --clean --onedir --windowed --name Nocturne `
-    --icon assets\icon.ico --add-data "assets;assets" --exclude-module PIL `
+    --icon assets\icon.ico --add-data "assets;assets" `
     --collect-data customtkinter 2>&1 | Select-Object -Last 3
 if ($LASTEXITCODE) { throw "PyInstaller falhou" }
 $ErrorActionPreference = "Stop"

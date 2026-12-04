@@ -2,8 +2,8 @@ import os
 import subprocess
 import tempfile
 
-from app import (CROSSES, GIF_WIDTH, SPARK_LEVELS, ease, fmt_time, fold_layout, lit_count, parse_time, spark_level,
-                 to_gif, unique_path)
+from app import (CROSSES, GIF_WIDTH, SPARK_LEVELS, ease, fmt_time, fold_layout, lit_count, next_frame, parse_time,
+                 spark_level, to_gif, unique_path)
 
 # gaveta: aberta = altura cheia e nada deslocado; fechada = 1 px e o resto sobe o vão inteiro
 assert fold_layout(1, 120, 138) == (120, 0) and fold_layout(0, 120, 138) == (1, -138)
@@ -24,6 +24,14 @@ with tempfile.TemporaryDirectory() as d:
 
 life = [spark_level(s) for s in range(2 * SPARK_LEVELS + 1)]
 assert life[0] == 0 and max(life[:-1]) == SPARK_LEVELS - 1 and life[-2] == 0 and life[-1] is None
+
+# quadros sempre 1 ms depois de um refresh: 180 Hz -> 1 em 3 (60 fps), 144 Hz -> 1 em 2, 60 Hz -> todos
+for hz, every in ((180, 3), (144, 2), (60, 1)):
+    sync = (0.0, 1 / hz)
+    assert abs(next_frame(0.001, 0.003, sync) - (every / hz + 0.001)) < 1e-9
+# atrasado: pula para o próximo refresh depois de agora, sem tentar recuperar os quadros perdidos
+assert abs(next_frame(0.001, 0.5, (0.0, 1 / 60)) - (30 / 60 + 0.001)) < 1e-9
+assert next_frame(1.0, 1.001, None) == 1.0 + 1 / 60
 
 assert lit_count(0) == 0 and lit_count(1) == CROSSES and lit_count(1.5) == CROSSES
 assert lit_count(0.5) == CROSSES // 2 and lit_count(-0.1) == 0

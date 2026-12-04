@@ -39,7 +39,7 @@ Testes: `python test_app.py`
 
 Gerar o executável: `pip install pyinstaller` e depois `.\build.ps1`. O script cria `dist\Nocturne-<versão>-windows.zip` com o ffmpeg incluído. Antes de compactar, ele baixa, corta e converte um vídeo de teste usando só o que está no pacote.
 
-As imagens de `assets/` (título animado, brilhos, cruzes, ícone) já vêm prontas. Para gerá-las de novo depois de mudar a arte em `assets/src`, instale `pillow` e a fonte [Ghosthey](https://www.1001fonts.com/ghosthey-font.html) e rode `python tools/make_assets.py`.
+As imagens de `assets/` (título animado, brilhos, cruzes, ícone) já vêm prontas. Para gerá-las de novo depois de mudar a arte em `assets/src`, instale a fonte [Ghosthey](https://www.1001fonts.com/ghosthey-font.html) e rode `python tools/make_assets.py`.
 
 ## Créditos
 

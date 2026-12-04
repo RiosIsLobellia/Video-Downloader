@@ -1,16 +1,21 @@
 """Nocturne: downloader de vídeos (YouTube, Instagram, X e tudo que o yt-dlp suporta)."""
 import ctypes
+import math
 import os
 import random
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
+from ctypes import wintypes
 
 import customtkinter as ctk
 import yt_dlp
+from PIL import Image, ImageDraw, ImageFont
 from yt_dlp.utils import download_range_func
 
 # monocromático gótico: preto puro, grafite, osso; azul frio e rosa-sangue só para sinais
@@ -21,12 +26,15 @@ VIDEO, GIF = "Vídeo", "GIFs"  # abas do rodapé
 GIF_FPS, GIF_WIDTH = 15, 480  # GIF fica pesado rápido: 15 quadros/s e no máximo 480 px de largura
 CROSSES = 12
 W, H = 560, 700  # tamanho fixo da janela
-RAIN_COUNT = 14  # cruzes coloridas caindo no fundo ao mesmo tempo
-TITLE_FRAMES, SPARK_LEVELS = 60, 10  # quadros da onda do título e estágios de cada brilho (tools/make_assets.py)
-TAB_FLAP, TAB_SHINE, TAB_FADE = 12, 12, 6  # quadros do ornamento das abas: asas, reflexo, apagar
-FOLD_STEPS = 9  # quadros da gaveta que fecha/abre o painel de corte (~0,4 s)
-VERSION = "1.0.0"
+FPS = 60  # animação; o quadro sai sempre logo depois de um refresh do monitor (ver next_frame)
+RAIN_COUNT, RAIN_SUB = 14, 4  # cruzes caindo no fundo; quadros de 1/4 de pixel de cada uma
+# quadros de cada animação, pensados para 60 fps (tools/make_assets.py gera as imagens com esses números)
+TITLE_FRAMES, SPARK_LEVELS = 170, 20  # onda do título (1 px por quadro, ~2,8 s) e estágios de cada brilho
+TAB_FLAP, TAB_SHINE, TAB_FADE = 34, 34, 17  # ornamento das abas: asas, reflexo, apagar
+FOLD_STEPS = 25  # gaveta que fecha/abre o painel de corte (~0,4 s)
+VERSION = "1.1.0"
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+FONTS = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 # no executável o ffmpeg vai junto, ao lado do Nocturne.exe; rodando pelo código usa o do sistema
 _BUNDLED = os.path.join(os.path.dirname(sys.executable), "ffmpeg.exe")
@@ -102,13 +110,6 @@ def lit_count(frac):
     return max(0, min(CROSSES, int(frac * CROSSES + 1e-9)))
 
 
-def cut(sheet, x, y, w, h):
-    """Recorta um quadro de uma imagem com vários quadros (o tkinter não expõe isso direto)."""
-    img = tk.PhotoImage(width=w, height=h)
-    img.tk.call(img, "copy", sheet, "-from", x, y, x + w, y + h, "-to", 0, 0)
-    return img
-
-
 def ease(t):
     """Suaviza começo e fim de um movimento (t de 0 a 1)."""
     return t * t * (3 - 2 * t)
@@ -119,12 +120,40 @@ def fold_layout(openness, full_h, gap):
     return max(1, round(full_h * openness)), -round(gap * (1 - openness))
 
 
-def fall_every(height):
-    """A cada quantos quadros a cruz desce 1 px: as maiores (mais perto) descem mais rápido.
-    Sempre 1 px inteiro num ritmo fixo: frações de pixel fazem a cruz andar e parar no arredondamento (tranco).
-    Ritmos sempre pares: a chuva só anda nos quadros pares, e nos ímpares o Tk redesenha só o título
-    em vez da janela inteira (o que mais gasta CPU)."""
-    return 2 if height >= 100 else 4 if height >= 78 else 6
+def fall_speed(height):
+    """Pixels por segundo: as maiores (mais perto) descem mais rápido."""
+    return 10.7 if height >= 100 else 5.3 if height >= 78 else 3.6
+
+
+def vsync():
+    """(instante do último refresh do monitor, intervalo entre refreshes) em segundos do time.perf_counter,
+    lidos do compositor do Windows; None se não der para ler."""
+    buf = ctypes.create_string_buffer(292)  # DWM_TIMING_INFO
+    struct.pack_into("<I", buf, 0, len(buf))
+    try:
+        if ctypes.windll.dwmapi.DwmGetCompositionTimingInfo(None, buf):
+            return None
+        hz = ctypes.c_int64()
+        ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(hz))
+    except (AttributeError, OSError):
+        return None
+    period, vblank = struct.unpack_from("<Q", buf, 12)[0], struct.unpack_from("<Q", buf, 28)[0]
+    return (vblank / hz.value, period / hz.value) if period else None
+
+
+def next_frame(prev, now, sync, offset=0.001):
+    """Quando desenhar o próximo quadro. Com timer comum o quadro cai em pontos diferentes entre dois refreshes
+    e às vezes fica na tela um refresh a mais (tranco). Aqui ele sai sempre `offset` depois de um refresh,
+    a cada N refreshes: 60 Hz -> todo refresh, 144 Hz -> 1 em 2 (72 fps), 180 Hz -> 1 em 3 (60 fps)."""
+    if not sync:
+        return max(now, prev + 1 / FPS)
+    vblank, period = sync
+    ideal = prev + max(1, round(1 / (period * FPS))) * period
+    if ideal >= now:
+        n = round((ideal - offset - vblank) / period)
+    else:  # atrasou (janela arrastada, PC ocupado): segue do próximo refresh
+        n = math.ceil((now - offset - vblank) / period)
+    return vblank + n * period + offset
 
 
 def spark_level(step):
@@ -134,9 +163,99 @@ def spark_level(step):
     return level if level >= 0 else None
 
 
+def touch(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+# ---- cena: o fundo animado é desenhado pelo Pillow e entregue direto ao Windows ----
+# O canvas do Tk redesenhava a janela inteira (título, ornamentos, textos) a cada cruz que se mexia;
+# aqui só os retângulos que mudaram são recompostos, então tudo pode andar a 60 fps gastando pouco.
+
+def load(name):
+    """PNG de assets/ com os canais na ordem do Windows (azul primeiro), pronto para o GDI."""
+    r, g, b, a = Image.open(os.path.join(ASSETS, name)).convert("RGBA").split()
+    return Image.merge("RGBA", (b, g, r, a))
+
+
+def bgra(color):
+    return int(color[5:7], 16), int(color[3:5], 16), int(color[1:3], 16), 255
+
+
+def font(size, bold=False, file=None):
+    return ImageFont.truetype(os.path.join(FONTS, file or ("segoeuib.ttf" if bold else "segoeui.ttf")), size)
+
+
+def wrap(text, fnt, width):
+    lines = []
+    for para in text.split("\n"):
+        line = ""
+        for word in para.split(" "):
+            longer = f"{line} {word}".strip()
+            if line and fnt.getlength(longer) > width:
+                lines.append(line)
+                line = word
+            else:
+                line = longer
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def text_image(text, fnt, color, width=None):
+    """Texto centralizado em imagem transparente; o topo da imagem é o topo da linha (como anchor 'n' no Tk)."""
+    if width:
+        text = wrap(text, fnt, width)
+    if not text.strip():
+        return Image.new("RGBA", (1, 1))
+    left, _, right, bottom = ImageDraw.Draw(Image.new("L", (1, 1))).multiline_textbbox(
+        (0, 0), text, font=fnt, align="center", spacing=3)
+    mask = Image.new("L", (right - left + 2, bottom + 2))
+    ImageDraw.Draw(mask).multiline_text((1 - left, 0), text, font=fnt, fill=255, align="center", spacing=3)
+    img = Image.new("RGBA", mask.size, bgra(color))
+    img.putalpha(mask)
+    return img
+
+
+class Layer:
+    """Uma imagem da cena: o recorte (sx, sy, w, h) de uma folha de quadros, desenhado em (x, y)."""
+    __slots__ = ("img", "x", "y", "w", "h", "sx", "sy")
+
+    def __init__(self, img, x, y, w=None, h=None, sx=0, sy=0):
+        self.img, self.x, self.y, self.sx, self.sy = img, int(x), int(y), sx, sy
+        self.w, self.h = w or img.width, h or img.height
+
+    @property
+    def box(self):
+        return self.x, self.y, self.x + self.w, self.y + self.h
+
+
+class Screen:
+    """Copia imagens prontas para a janela com o GDI do Windows. Os componentes (cards, botões) são janelas
+    filhas: o Windows recorta o desenho em volta deles, então o fundo nunca passa por cima."""
+
+    def __init__(self, hwnd):
+        self.hwnd, self.user, self.gdi = hwnd, ctypes.windll.user32, ctypes.windll.gdi32
+        self.user.GetDC.restype = wintypes.HDC
+        self.user.GetDC.argtypes = [wintypes.HWND]
+        self.user.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        self.gdi.SetDIBitsToDevice.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+                                               wintypes.DWORD, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                                               wintypes.UINT, ctypes.c_char_p, ctypes.c_char_p, wintypes.UINT]
+        self.header = ctypes.create_string_buffer(44)  # BITMAPINFO de 32 bits
+
+    def draw(self, tiles):
+        dc = self.user.GetDC(self.hwnd)
+        for x, y, img in tiles:
+            # altura negativa: linhas de cima para baixo, como o Pillow guarda
+            struct.pack_into("<IiiHHI", self.header, 0, 40, img.width, -img.height, 1, 32, 0)
+            self.gdi.SetDIBitsToDevice(dc, x, y, img.width, img.height, 0, 0, 0, img.height, img.tobytes(),
+                                       self.header, 0)
+        self.user.ReleaseDC(self.hwnd, dc)
+
+
 class App:
     def __init__(self, root):
         self.root, self.info, self.sweep_job, self.sparks = root, None, None, []
+        self.layers, self.dirty = [], []  # cena em ordem de pintura; retângulos a redesenhar no próximo quadro
         root.title("Nocturne")
         root.configure(fg_color=INK)
         root.geometry(f"{W}x{H}")
@@ -146,7 +265,7 @@ class App:
         def sans(size, weight="normal"):
             return ctk.CTkFont(family="Segoe UI Variable Text", size=size, weight=weight)
 
-        text, small, soft = sans(14), sans(12), sans(13)
+        text, soft = sans(14), sans(13)
 
         # a janela inteira é um canvas: só assim as cruzes do fundo passam por trás de tudo
         # (no Tk, cada label/frame cobriria o fundo com um retângulo opaco)
@@ -156,37 +275,31 @@ class App:
         cx = W // 2
 
         # chuva de cruzes coloridas desfocadas, sempre descendo; criada primeiro para ficar no fundo
-        rain_dir = os.path.join(ASSETS, "rain")
-        self.rain_imgs = {}  # altura (camada de profundidade) -> imagens dessa camada
-        for f in sorted(os.listdir(rain_dir)):
-            img = tk.PhotoImage(file=os.path.join(rain_dir, f))
-            self.rain_imgs.setdefault(img.height(), []).append(img)
+        self.rain_sheets = {}  # altura do quadro (camada de profundidade) -> folhas de cada cor
+        for f in sorted(os.listdir(os.path.join(ASSETS, "rain"))):
+            sheet = load(os.path.join("rain", f))
+            self.rain_sheets.setdefault(sheet.height // RAIN_SUB, []).append(sheet)
         self.rain = []
         # as menores (mais longe) são criadas primeiro: quando se cruzam, a mais perto fica na frente
-        for h in sorted(random.choice(list(self.rain_imgs)) for _ in range(RAIN_COUNT)):
-            item = bg.create_image(random.randrange(W), random.randrange(-80, H),
-                                   image=random.choice(self.rain_imgs[h]))
-            # [item, ritmo, fase, camada]: a fase desencontra os passos para as cruzes não andarem em bloco
-            self.rain.append([item, fall_every(h), random.choice((0, 2, 4)), h])  # fase par: só quadros pares
+        for fh in sorted(random.choice(list(self.rain_sheets)) for _ in range(RAIN_COUNT)):
+            sheet, x, y = random.choice(self.rain_sheets[fh]), random.randrange(W), random.uniform(-80, H)
+            layer = self.add(Layer(sheet, x - sheet.width // 2, y - fh // 2, h=fh))
+            # [camada, px/s, y exato, posição desenhada em 1/4 px, altura do quadro, x]
+            self.rain.append([layer, fall_speed(fh), y, None, fh, x])
 
         # título holográfico: quadros prontos da onda, com brilhos nascendo e morrendo em volta
-        self.title_sets = {}  # aba -> quadros da onda: azul em Vídeo, vermelha em GIFs
-        for kind, name in ((VIDEO, "title_frames.png"), (GIF, "title_frames_red.png")):
-            sheet = tk.PhotoImage(file=os.path.join(ASSETS, name))
-            fw, fh = sheet.width(), sheet.height() // TITLE_FRAMES
-            self.title_sets[kind] = [cut(sheet, 0, i * fh, fw, fh) for i in range(TITLE_FRAMES)]
-        self.title_frames = self.title_sets[VIDEO]
-        sp = tk.PhotoImage(file=os.path.join(ASSETS, "sparkle_frames.png"))
-        self.spark_frames = [cut(sp, i * sp.height(), 0, sp.height(), sp.height()) for i in range(SPARK_LEVELS)]
-        cy = 18 + fh // 2
-        self.title_item = bg.create_image(cx, cy, image=self.title_frames[0])
-        m = 16  # margem em volta das letras dentro de cada quadro
-        self.text_box = (cx - fw / 2 + m, cy - fh / 2 + m, cx + fw / 2 - m, cy + fh / 2 - m)
+        self.title_sheets = {VIDEO: load("title_frames.png"), GIF: load("title_frames_red.png")}
+        tw, th = self.title_sheets[VIDEO].width, self.title_sheets[VIDEO].height // TITLE_FRAMES
+        self.title_h, self.title_i = th, 0
+        self.title = self.add(Layer(self.title_sheets[VIDEO], cx - tw // 2, 18, h=th))
+        self.spark_sheet = load("sparkle_frames.png")
+        cy, m = 18 + th // 2, 16  # m: margem em volta das letras dentro de cada quadro
+        self.text_box = (cx - tw / 2 + m, cy - th / 2 + m, cx + tw / 2 - m, cy + th / 2 - m)
 
-        y = 18 + fh + 4
-        bg.create_text(cx, y, text="·   ─────────   ✶   ─────────   ·", fill="#55535c", font=small, anchor="n")
-        bg.create_text(cx, y + 24, text="Baixe vídeos inteiros, ou só o trecho que importa.", fill=GREY,
-                       font=sans(16), anchor="n")
+        y = 18 + th + 4
+        self.add_text(text_image("·   ─────────   ✶   ─────────   ·", font(12, file="seguisym.ttf"), "#55535c"),
+                      cx, y)
+        self.add_text(text_image("Baixe vídeos inteiros, ou só o trecho que importa.", font(16), GREY), cx, y + 24)
         self.y = y + 70
 
         def place(widget, gap, tags=()):  # empilha um componente no canvas e desce o cursor
@@ -242,54 +355,61 @@ class App:
         self.span_lbl.pack(side="right")
         for field in (self.start, self.end):
             field.bind("<KeyRelease>", lambda e: self.update_span())
-        # o painel do corte some na aba GIFs; tudo abaixo dele leva a tag "below" para subir junto
-        trim_top = self.y
+        # o painel do corte some na aba GIFs; tudo abaixo dele (tag "below" e self.below) sobe junto
+        self.trim_top = self.y
         self.trim_win = place(trim_card, 18)
-        self.trim_h, self.fold_gap = trim_card.winfo_reqheight(), self.y - trim_top
+        self.trim_h, self.fold_gap = trim_card.winfo_reqheight(), self.y - self.trim_top
         self.trim_open, self.fold_t, self.below_shift = True, None, 0
 
-        # barra de progresso: uma fileira de cruzes que acendem. Cada estado é UMA imagem montada aqui:
-        # o Tk paga um custo fixo por imagem a cada redesenho, e 12 cruzes soltas eram o item mais caro da tela
-        lit = tk.PhotoImage(file=os.path.join(ASSETS, "cross_lit.png"))
-        dim = tk.PhotoImage(file=os.path.join(ASSETS, "cross_dim.png"))
-        w, gap = lit.width(), 7
+        # barra de progresso: uma fileira de cruzes que acendem; cada estado é uma imagem montada aqui
+        lit, dim = load("cross_lit.png"), load("cross_dim.png")
+        w, gap = lit.width, 7
 
         def bar(is_lit):
-            img = tk.PhotoImage(width=CROSSES * w + (CROSSES - 1) * gap, height=lit.height())
+            img = Image.new("RGBA", (CROSSES * w + (CROSSES - 1) * gap, lit.height))
             for i in range(CROSSES):
-                img.tk.call(img, "copy", lit if is_lit(i) else dim, "-to", i * (w + gap), 0)
+                img.paste(lit if is_lit(i) else dim, (i * (w + gap), 0))
             return img
 
         self.bar_fill = [bar(lambda i, n=n: i < n) for n in range(CROSSES + 1)]  # 0 a 12 acesas
         self.bar_sweep = [bar(lambda i, p=p: i == p) for p in range(CROSSES)]  # só a cruz p acesa
-        self.bar = bg.create_image(cx, self.y, image=self.bar_fill[0], anchor="n", tags="below")
         self.bar_img = self.bar_fill[0]
-        self.y += lit.height() + 12
+        self.bar = self.add(Layer(self.bar_img, cx - self.bar_img.width // 2, self.y))
+        self.y += lit.height + 12
 
         self.btn_dl = ctk.CTkButton(bg, text="Baixar", command=self.download, height=46, corner_radius=8,
                                     font=sans(16, "bold"), fg_color=BONE, bg_color=INK, hover_color="#c4c0c9",
                                     text_color=INK, text_color_disabled=GREY)
         place(self.btn_dl, 12, tags="below")
-        self.status = bg.create_text(cx, self.y, text="", fill=GREY, font=soft, width=W - 60, anchor="n",
-                                     justify="center", tags="below")
+        self.status_font = font(13)
+        self.status = self.add(Layer(Image.new("RGBA", (1, 1)), cx, self.y))
+        self.below = [self.bar, self.status]
 
         # abas do rodapé: nome + ornamento cromado; a escolhida acende na cor do título
         n = TAB_FLAP + TAB_SHINE + TAB_FADE
-        self.tab_frames, self.tab_items, self.tab_anim, self.tab_hit = {}, {}, {}, {}
+        self.orn, self.tab_lbl, self.tab_x, self.tab_color, self.tab_anim, self.tab_hit = {}, {}, {}, {}, {}, {}
+        self.tab_font = font(15, bold=True)
         for i, (kind, name) in enumerate(((VIDEO, "tab_blue.png"), (GIF, "tab_red.png"))):
-            sheet = tk.PhotoImage(file=os.path.join(ASSETS, name))
-            tw, th = sheet.width(), sheet.height() // n
-            self.tab_frames[kind] = [cut(sheet, 0, j * th, tw, th) for j in range(n)]
-            x = cx + (W - 52) / 4 * (-1 if i == 0 else 1)  # centro de cada metade
-            self.tab_items[kind] = (bg.create_text(x, H - 76, text=kind, font=sans(15, "bold"), fill=GREY),
-                                    bg.create_image(x, H - 36, image=self.tab_frames[kind][-1]))  # -1: fantasma
+            sheet = load(name)
+            self.tab_h = sheet.height // n
+            x = round(cx + (W - 52) / 4 * (-1 if i == 0 else 1))  # centro de cada metade
+            self.tab_x[kind] = x
+            self.tab_lbl[kind] = self.add(Layer(Image.new("RGBA", (1, 1)), x, H - 76))
+            self.orn[kind] = self.add(Layer(sheet, x - sheet.width // 2, H - 36 - self.tab_h // 2, h=self.tab_h,
+                                            sy=(n - 1) * self.tab_h))  # último quadro: fantasma
             self.tab_hit[kind] = (x - 110, H - 96, x + 110, H - 4)
         self.kind, self.tabs_locked, self.hover = None, False, None
         bg.bind("<Button-1>", self.on_tab_click)
         bg.bind("<Motion>", self.on_tab_hover)
+        # a janela foi descoberta ou restaurada: o Tk pinta de preto e nós repintamos logo depois
+        bg.bind("<Expose>", lambda e: (self.dirty.append((e.x, e.y, e.x + e.width, e.y + e.height)),
+                                       self.root.after_idle(self.flush)))
+        self.screen = Screen(bg.winfo_id())
         self.switch_kind(VIDEO)
         self.set_ready(False)
-        self.tick()
+        self.dirty.append((0, 0, W, H))
+        self.frame_pending, self.last_when = False, time.perf_counter()
+        threading.Thread(target=self.pace, daemon=True).start()
 
     def entry(self, parent, font, **kw):
         return ctk.CTkEntry(parent, height=38, corner_radius=6, font=font, fg_color=ASH, border_width=1,
@@ -298,37 +418,113 @@ class App:
     def ui(self, fn, *a, **k):  # devolve o trabalho da thread pro loop do tkinter
         self.root.after(0, lambda: fn(*a, **k))
 
-    def say(self, text, color=GREY):
-        self.bg.itemconfigure(self.status, text=text, fill=color)
+    # cena
+    def add(self, layer):
+        self.layers.append(layer)
+        self.dirty.append(layer.box)
+        return layer
 
-    # título vivo: avança a onda e a vida de cada brilho a cada 40 ms
-    def tick(self, frame=0):
-        # título e chuva mudam só nos quadros pares, juntos: nos ímpares quase nada é redesenhado.
-        # A onda pula de 2 em 2 quadros e mantém a velocidade; num degradê suave o salto não aparece.
-        if frame % 2 == 0:
-            self.bg.itemconfigure(self.title_item, image=self.title_frames[frame % TITLE_FRAMES])
+    def add_text(self, img, cx, top):
+        return self.add(Layer(img, cx - img.width // 2, top))
+
+    def put(self, layer, **changes):
+        """Muda uma camada e marca para redesenho onde ela estava e onde ficou."""
+        old = layer.box
+        for k, v in changes.items():
+            setattr(layer, k, v)
+        new = layer.box
+        if touch(old, new):  # andou pouco: um retângulo só
+            self.dirty.append((min(old[0], new[0]), min(old[1], new[1]), max(old[2], new[2]), max(old[3], new[3])))
+        else:  # pulou longe (cruz que volta ao topo): dois pequenos, não um do tamanho da janela
+            self.dirty += [old, new]
+
+    def flush(self):
+        rects, self.dirty = self.dirty, []
+        if not rects or self.root.state() == "iconic":
+            return
+        tiles = []
+        for r in rects:
+            x0, y0, x1, y1 = max(0, r[0]), max(0, r[1]), min(W, r[2]), min(H, r[3])
+            if x0 >= x1 or y0 >= y1:
+                continue
+            tile = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 255))
+            for layer in self.layers:
+                lx0, ly0, lx1, ly1 = layer.box
+                ix0, iy0, ix1, iy1 = max(x0, lx0), max(y0, ly0), min(x1, lx1), min(y1, ly1)
+                if ix0 < ix1 and iy0 < iy1:
+                    sx, sy = layer.sx - lx0, layer.sy - ly0
+                    # o fundo do quadro é sempre opaco: colar com a própria transparência como máscara dá o mesmo
+                    # resultado do alpha_composite e é ~30% mais rápido
+                    part = layer.img.crop((sx + ix0, sy + iy0, sx + ix1, sy + iy1))
+                    tile.paste(part, (ix0 - x0, iy0 - y0), part)
+            tiles.append((x0, y0, tile))
+        self.screen.draw(tiles)
+
+    def say(self, text, color=GREY):
+        img = text_image(text, self.status_font, color, width=W - 60)
+        self.put(self.status, img=img, w=img.width, h=img.height, x=W // 2 - img.width // 2)
+
+    # animação: uma thread acorda o Tk logo depois de cada refresh do monitor (~60 fps).
+    # Timer do Tk não serve: no Windows ele anda de 15,6 em 15,6 ms (tranco) e, com timeBeginPeriod(1),
+    # o loop do Tcl passa a gastar ~3% de CPU parado. O time.sleep do Python usa timer de alta resolução.
+    def pace(self):
+        when, sync, sync_at = time.perf_counter(), None, -9.0
+        while True:
+            now = time.perf_counter()
+            if now - sync_at > 1:  # o relógio do monitor escorrega devagar: relê uma vez por segundo
+                sync, sync_at = vsync(), now
+            when = next_frame(when, now, sync)
+            time.sleep(max(0.0, when - time.perf_counter()))
+            if self.frame_pending:  # o quadro anterior ainda não rodou (PC ocupado): pula este
+                continue
+            self.frame_pending = True
+            try:
+                self.root.after(0, self.tick, when)
+            except RuntimeError:  # o mainloop ainda não começou (ou já acabou)
+                self.frame_pending = False
+                time.sleep(0.05)
+            except tk.TclError:  # janela fechada
+                return
+
+    def tick(self, when):
+        self.frame_pending = False
+        # a chuva anda pelo relógio dos quadros (não pelo do timer, que oscila): passo sempre igual
+        dt, self.last_when = min(0.1, when - self.last_when), when
+        self.title_i = (self.title_i + 1) % TITLE_FRAMES
+        self.put(self.title, sy=self.title_i * self.title_h)
         self.fold_step()
         for kind, queue in self.tab_anim.items():
             if queue:
-                self.bg.itemconfigure(self.tab_items[kind][1], image=self.tab_frames[kind][queue.pop(0)])
+                self.put(self.orn[kind], sy=queue.pop(0) * self.tab_h)
+        cell = self.spark_sheet.height
         for spark in self.sparks[:]:
-            spark[1] += 0.5  # meio estágio por quadro: cada brilho vive ~1,6 s
+            spark[1] += 0.35  # cada brilho vive ~2 s
             level = spark_level(spark[1])
             if level is None:
-                self.bg.delete(spark[0])
+                self.dirty.append(spark[0].box)
+                self.layers.remove(spark[0])
                 self.sparks.remove(spark)
             else:
-                self.bg.itemconfigure(spark[0], image=self.spark_frames[level])
+                self.put(spark[0], sx=level * cell)
         for drop in self.rain:
-            if (frame + drop[2]) % drop[1]:
-                continue  # não é a vez desta cruz: nada muda, nada é redesenhado
-            self.bg.move(drop[0], 0, 1)
-            if self.bg.coords(drop[0])[1] > H + 60:  # saiu por baixo: volta por cima, com outra cor e coluna
-                self.bg.itemconfigure(drop[0], image=random.choice(self.rain_imgs[drop[3]]))
-                self.bg.coords(drop[0], random.randrange(W), -60)
-        if len(self.sparks) < 2 and random.random() < 0.025:
-            self.sparks.append([self.bg.create_image(*self.spark_spot(), image=self.spark_frames[0]), 0])
-        self.root.after(40, self.tick, frame + 1)
+            layer, speed, y, q, fh, x = drop
+            y += speed * dt
+            if y > H + 60:  # saiu por baixo: volta por cima, com outra cor e coluna
+                y, x = -60, random.randrange(W)
+                layer.img = random.choice(self.rain_sheets[fh])
+            drop[2], drop[5] = y, x
+            q_new = math.floor(y * RAIN_SUB)
+            if q_new != q:  # só redesenha quando a posição em 1/4 de pixel muda
+                drop[3] = q_new
+                self.put(layer, sy=(q_new % RAIN_SUB) * fh, x=x - layer.w // 2, y=q_new // RAIN_SUB - fh // 2)
+        if len(self.sparks) < 2 and random.random() < 0.009:
+            sx, sy = self.spark_spot()
+            spark = Layer(self.spark_sheet, sx - cell // 2, sy - cell // 2, w=cell, h=cell)
+            self.layers.insert(self.layers.index(self.title) + 1, spark)
+            self.dirty.append(spark.box)
+            self.sparks.append([spark, 0])
+        # depois do Tk: se um card se mexeu, ele pinta de preto onde o card estava e nós pintamos por cima
+        self.root.after_idle(self.flush)
 
     def spark_spot(self):  # um ponto na borda das letras: em cima, embaixo ou nas pontas
         left, top, right, bottom = self.text_box
@@ -340,7 +536,7 @@ class App:
     def show_bar(self, img):
         if img is not self.bar_img:  # só redesenha quando o estado muda de verdade
             self.bar_img = img
-            self.bg.itemconfigure(self.bar, image=img)
+            self.put(self.bar, img=img)
 
     def progress(self, frac):
         self.show_bar(self.bar_fill[lit_count(frac)])
@@ -476,7 +672,7 @@ class App:
         if old:
             self.tab_anim[old] = list(range(TAB_FLAP + TAB_SHINE, TAB_FLAP + TAB_SHINE + TAB_FADE))
         self.paint_tab_labels()
-        self.title_frames = self.title_sets[kind]
+        self.put(self.title, img=self.title_sheets[kind])
         self.btn_dl.configure(text="Baixar GIF" if kind == GIF else "Baixar")
         # GIF sai sempre do vídeo inteiro: o painel de corte fecha como gaveta (e reabre em Vídeo)
         self.trim_open = kind == VIDEO
@@ -492,19 +688,27 @@ class App:
         h, shift = fold_layout(openness, self.trim_h, self.fold_gap)
         self.bg.itemconfigure(self.trim_win, height=h, state="normal" if openness > 0 else "hidden")
         self.bg.move("below", 0, shift - self.below_shift)
+        for layer in self.below:
+            self.put(layer, y=layer.y + shift - self.below_shift)
         self.below_shift = shift
+        # o Tk pinta de preto onde os cards estavam; essa faixa toda é repintada depois dele
+        self.dirty.append((0, self.trim_top, W, H - 100))
         if self.fold_t >= 1:
             self.fold_t = None
 
     def paint_tab_labels(self):
-        for kind, (label, _) in self.tab_items.items():
+        for kind, layer in self.tab_lbl.items():
             if kind == self.kind:
                 color = BONE
             elif self.tabs_locked:
                 color = "#55535c"
             else:
                 color = "#d6d3dc" if kind == self.hover else GREY
-            self.bg.itemconfigure(label, fill=color)
+            if self.tab_color.get(kind) != color:
+                self.tab_color[kind] = color
+                img = text_image(kind, self.tab_font, color)
+                self.put(layer, img=img, w=img.width, h=img.height, x=self.tab_x[kind] - img.width // 2,
+                         y=H - 76 - img.height // 2)
 
     def tab_at(self, event):
         for kind, (x0, y0, x1, y1) in self.tab_hit.items():
